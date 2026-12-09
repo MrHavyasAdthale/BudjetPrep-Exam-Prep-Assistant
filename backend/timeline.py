@@ -10,6 +10,7 @@ from typing import Any, Literal, Optional
 from pydantic import BaseModel, Field
 
 from generation import DailyTokenBudget, GenerationConfig
+from ai_errors import QUOTA_CODES, AIServiceError, budget_exhausted_error, classify_exception
 from guardrails import ALLOWED_TOPICS_LOWER, _metadata_exempt_numbers, extract_numbers
 from retrieval import (
     DEFAULT_MIN_EVIDENCE_CHUNKS,
@@ -130,6 +131,9 @@ class ConsecutiveComparison:
     year_b_claims: list[YearClaim] = field(default_factory=list)
     framing_shift: Optional[FramingShift] = None
     rejected_reasons: list[str] = field(default_factory=list)
+    error_code: Optional[str] = None
+    error_message: Optional[str] = None
+    retry_after_seconds: Optional[int] = None
 
 
 @dataclass
@@ -268,6 +272,18 @@ def _format_pair_prompt(topic: str, entry_a: TimelineYearEntry, entry_b: Timelin
     )
 
 
+def _unavailable(entry_a: "TimelineYearEntry", entry_b: "TimelineYearEntry", err: AIServiceError) -> ConsecutiveComparison:
+    return ConsecutiveComparison(
+        year_a_speech_id=entry_a.speech_id,
+        year_b_speech_id=entry_b.speech_id,
+        status="temporarily_unavailable",
+        rejected_reasons=[err.message],
+        error_code=err.code,
+        error_message=err.message,
+        retry_after_seconds=err.retry_after_seconds,
+    )
+
+
 def _generate_pair_comparison(
     groq_client: Any,
     topic: str,
@@ -277,12 +293,7 @@ def _generate_pair_comparison(
     budget: Optional[DailyTokenBudget],
 ) -> ConsecutiveComparison:
     if budget is not None and budget.remaining() <= 0:
-        return ConsecutiveComparison(
-            year_a_speech_id=entry_a.speech_id,
-            year_b_speech_id=entry_b.speech_id,
-            status="temporarily_unavailable",
-            rejected_reasons=["Daily token budget exhausted."],
-        )
+        return _unavailable(entry_a, entry_b, budget_exhausted_error())
 
     messages = [
         {"role": "system", "content": TIMELINE_SYSTEM_PROMPT},
@@ -290,13 +301,16 @@ def _generate_pair_comparison(
     ]
 
     def _call(rf: dict[str, Any]) -> Any:
-        return groq_client.chat.completions.create(
+        kwargs: dict[str, Any] = dict(
             model=cfg.model,
             messages=messages,
             temperature=cfg.temperature,
             max_tokens=cfg.max_tokens,
             response_format=rf,
         )
+        if cfg.model.startswith("openai/gpt-oss") and getattr(cfg, "reasoning_effort", ""):
+            kwargs["extra_body"] = {"reasoning_effort": cfg.reasoning_effort, "include_reasoning": False}
+        return groq_client.chat.completions.create(**kwargs)
 
     try:
         try:
@@ -307,12 +321,10 @@ def _generate_pair_comparison(
             else:
                 raise
     except Exception as exc:
-        return ConsecutiveComparison(
-            year_a_speech_id=entry_a.speech_id,
-            year_b_speech_id=entry_b.speech_id,
-            status="temporarily_unavailable",
-            rejected_reasons=[str(exc)],
+        err = classify_exception(exc, "groq") or AIServiceError(
+            "service_error", "The AI service could not be reached. Please try again in a minute.", 60
         )
+        return _unavailable(entry_a, entry_b, err)
 
     choice = resp.choices[0]
     usage = getattr(resp, "usage", None)
@@ -404,17 +416,23 @@ def build_topic_timeline(
 
     covered = [e for e in entries if e.status == "covered"]
     comparisons: list[ConsecutiveComparison] = []
+    quota_error: Optional[AIServiceError] = None
     for entry_a, entry_b in zip(covered, covered[1:]):
-        comparisons.append(
-            _generate_pair_comparison(
-                groq_client=groq_client,
-                topic=canonical,
-                entry_a=entry_a,
-                entry_b=entry_b,
-                cfg=cfg,
-                budget=budget,
-            )
+        if quota_error is not None:
+            # Don't keep calling the AI once a quota/rate limit is hit; mark the rest the same way.
+            comparisons.append(_unavailable(entry_a, entry_b, quota_error))
+            continue
+        cmp = _generate_pair_comparison(
+            groq_client=groq_client,
+            topic=canonical,
+            entry_a=entry_a,
+            entry_b=entry_b,
+            cfg=cfg,
+            budget=budget,
         )
+        if cmp.error_code in QUOTA_CODES:
+            quota_error = AIServiceError(cmp.error_code, cmp.error_message or "", cmp.retry_after_seconds)
+        comparisons.append(cmp)
 
     return TimelineResult(
         status="ok",

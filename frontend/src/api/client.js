@@ -10,9 +10,17 @@ async function request(path, options = {}) {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const err = new Error(data.detail || data.message || `Request failed (${res.status})`);
+    // AI-limit errors arrive as detail: { code, message, retry_after_seconds }
+    const detail = data.detail;
+    const message =
+      (detail && typeof detail === 'object' ? detail.message : detail) ||
+      data.message ||
+      `Request failed (${res.status})`;
+    const err = new Error(message);
     err.status = res.status;
     err.data = data;
+    err.code = detail && typeof detail === 'object' ? detail.code : undefined;
+    err.retryAfter = detail && typeof detail === 'object' ? detail.retry_after_seconds : undefined;
     throw err;
   }
   return data;

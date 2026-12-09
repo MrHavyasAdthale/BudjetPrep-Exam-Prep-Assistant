@@ -1,118 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { api } from '../api/client';
+import AiLimitNotice from '../components/AiLimitNotice';
 import Navbar from '../components/Navbar';
-
-const DEFAULT_TIMELINE_YEARS = [
-  {
-    year: '2016–17',
-    speechLabel: 'Full · Part A',
-    covered: true,
-    summary:
-      "Committed to doubling farmers' income by 2022 via Pradhan Mantri Krishi Sinchayee Yojana, e-NAM unified market, and PM Fasal Bima Yojana.",
-    paraNo: '18',
-    page: 6,
-    quote:
-      '"We are grateful to our farmers for being the backbone of the country\'s food security. Government will reorient its interventions in the farm and non-farm sectors to double the income of the farmers by 2022."',
-  },
-  {
-    year: '2017–18',
-    speechLabel: 'Full · Part A',
-    covered: true,
-    summary:
-      'Agricultural credit target raised to ₹10 lakh crore with 60-day interest waiver for Kharif and Rabi loans, plus Soil Health Card mini-labs in KVKs.',
-    paraNo: '24',
-    page: 8,
-    quote:
-      '"The target for agricultural credit in 2017-18 has been fixed at a record level of ₹10 lakh crore. Farmers will also benefit from the 60 days\' interest waiver announced for Kharif and Rabi loans."',
-  },
-  {
-    year: '2018–19',
-    speechLabel: 'Full · Part A',
-    covered: true,
-    summary:
-      'Fixed Minimum Support Price (MSP) for all unannounced Kharif crops at 1.5 times production cost and launched Operation Greens for TOP crops.',
-    paraNo: '16',
-    page: 5,
-    quote:
-      '"Government has decided to keep MSP for all unannounced kharif crops at least at one and half times of their production cost."',
-  },
-  {
-    year: '2019–20',
-    speechLabel: 'Full · Part A',
-    covered: true,
-    summary:
-      'Promoted Zero Budget Farming ("Back to Basics") and 10,000 new Farmer Producer Organizations (FPOs) to achieve economies of scale.',
-    paraNo: '48',
-    page: 14,
-    quote:
-      '"We need to replicate this innovative model. Steps such as Zero Budget Farming will help in doubling our farmers\' income in the run-up to the 75th year of Independence."',
-  },
-  {
-    year: '2020–21',
-    speechLabel: 'Full · Part A',
-    covered: true,
-    summary:
-      'Introduced the 16-Point Action Plan for agriculture, including Kisan Rail, Krishi Udaan, and PM-KUSUM solar pumps.',
-    paraNo: '27',
-    page: 9,
-    quote:
-      '"To build a seamless national cold supply chain for perishables, Indian Railways will set up a Kisan Rail through PPP arrangements."',
-  },
-  {
-    year: '2021–22',
-    speechLabel: 'Full · Part A',
-    covered: true,
-    summary:
-      'Integrated 1,000 more mandis with e-NAM and allocated ₹40,000 crore under the Rural Infrastructure Development Fund.',
-    paraNo: '38',
-    page: 11,
-    quote:
-      '"1,000 more mandis will be integrated with e-NAM to bring transparency and competitiveness in agricultural marketing."',
-  },
-  {
-    year: '2022–23',
-    speechLabel: 'Full · Part A',
-    covered: true,
-    summary:
-      'Promoted chemical-free natural farming along the Ganga corridor and Kisan Drones for crop assessment and spraying.',
-    paraNo: '31',
-    page: 10,
-    quote:
-      '"Use of Kisan Drones will be promoted for crop assessment, digitization of land records, and spraying of insecticides and nutrients."',
-  },
-  {
-    year: '2023–24',
-    speechLabel: 'Full · Part A',
-    covered: true,
-    summary:
-      'Launched Digital Public Infrastructure for Agriculture as an open-source, interoperable public good and the Agriculture Accelerator Fund.',
-    paraNo: '19',
-    page: 7,
-    quote:
-      '"Digital public infrastructure for agriculture will be built as an open source, open standard and interoperable public good."',
-  },
-  {
-    year: '2024–25',
-    speechLabel: 'Interim · Not covered',
-    covered: false,
-    summary: 'not covered this year',
-    paraNo: null,
-    page: null,
-    quote: '',
-  },
-  {
-    year: '2025–26',
-    speechLabel: 'Full · Part A',
-    covered: true,
-    summary:
-      'Enhanced KCC loan limit under MISS from ₹3 lakh to ₹5 lakh for 7.7 crore farmers and launched PM Dhan-Dhaanya Krishi Yojana across 100 districts.',
-    paraNo: '22',
-    page: 9,
-    quote:
-      '"Kisan Credit Cards (KCC) facilitate short term loans for 7.7 crore farmers, fishermen, and dairy farmers. The loan limit under the Modified Interest Subvention Scheme will be enhanced from ₹3 lakh to 5 lakh for loans taken through the KCC."',
-  },
-];
 
 export default function YearByYearTopicTimeline() {
   const [searchParams] = useSearchParams();
@@ -120,19 +10,27 @@ export default function YearByYearTopicTimeline() {
 
   const trackRef = useRef(null);
   const dialogRef = useRef(null);
-  const [years, setYears] = useState(DEFAULT_TIMELINE_YEARS);
-  const [viewState, setViewState] = useState('live'); // 'live' | 'loading' | 'insufficient'
-  const [activeIndex, setActiveIndex] = useState(DEFAULT_TIMELINE_YEARS.length - 1);
-  const [modalSource, setModalSource] = useState(DEFAULT_TIMELINE_YEARS[DEFAULT_TIMELINE_YEARS.length - 1]);
+  // Only data returned by the backend is shown: no demo timeline on errors.
+  const [years, setYears] = useState([]);
+  const [comparisons, setComparisons] = useState([]);
+  const [aiNotice, setAiNotice] = useState(null);
+  const [error, setError] = useState(null); // { code, message }
+  const [reloadKey, setReloadKey] = useState(0);
+  const [viewState, setViewState] = useState('loading'); // 'live' | 'loading' | 'insufficient' | 'error'
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [modalSource, setModalSource] = useState(null);
 
   useEffect(() => {
     let active = true;
     setViewState('loading');
+    setError(null);
     api
       .getTimeline(topic)
       .then((res) => {
         if (!active) return;
-        if (res.years?.length) {
+        setComparisons(res.comparisons || []);
+        setAiNotice(res.ai_notice || null);
+        if (res.years?.some((y) => y.covered)) {
           setYears(res.years);
           setActiveIndex(res.years.length - 1);
           setModalSource(res.years[res.years.length - 1]);
@@ -141,15 +39,22 @@ export default function YearByYearTopicTimeline() {
           setViewState('insufficient');
         }
       })
-      .catch(() => {
-        if (active) setViewState('live');
+      .catch((err) => {
+        if (!active) return;
+        setError({ code: err.code || '', message: err.message || 'Unable to load the timeline.' });
+        setViewState('error');
       });
     return () => {
       active = false;
     };
-  }, [topic]);
+  }, [topic, reloadKey]);
 
-  const focusedYear = years[activeIndex] || years[0];
+  const focusedYear = years[activeIndex] || years[0] || {};
+  const coveredCount = years.filter((y) => y.covered).length;
+  const speechLabelOf = (speechId) => {
+    const y = years.find((x) => x.speech_id === speechId);
+    return y ? y.year : speechId;
+  };
 
   const focusYear = (idx) => {
     setActiveIndex(idx);
@@ -185,33 +90,7 @@ export default function YearByYearTopicTimeline() {
               Back to Topics
             </Link>
 
-            <div
-              className="inline-flex flex-wrap items-center gap-1 p-1 rounded-md bg-dark-surface-container border border-dark-outline-variant"
-              role="tablist"
-              aria-label="Timeline view state"
-            >
-              {[
-                { key: 'live', label: 'Live Timeline' },
-                { key: 'loading', label: 'Loading State' },
-                { key: 'insufficient', label: 'Insufficient Evidence' },
-              ].map((tab) => {
-                const active = viewState === tab.key;
-                return (
-                  <button
-                    key={tab.key}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    onClick={() => setViewState(tab.key)}
-                    className={`px-3 py-1.5 rounded-sm font-label text-label-sm transition-colors duration-state-change ${
-                      active ? 'bg-muted-copper text-on-copper' : 'text-warm-stone hover:text-pure-white'
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                );
-              })}
-            </div>
+
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-gutter-lg items-end">
@@ -233,7 +112,7 @@ export default function YearByYearTopicTimeline() {
                 <span className="material-symbols-outlined text-label-sm text-soft-sage" aria-hidden="true">
                   verified
                 </span>
-                9 Covered Years · 1 Missing
+                {coveredCount} Covered · {years.length - coveredCount} Not covered
               </span>
               <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-dark-surface-container border border-dark-outline-variant font-label text-label-sm text-warm-stone tabular-nums">
                 2016–17 → 2025–26
@@ -372,107 +251,52 @@ export default function YearByYearTopicTimeline() {
               </div>
             </section>
 
-            {/* AI Comparative Insights */}
+            {/* AI Comparative Insights (from the backend, each claim cites a paragraph) */}
             <section className="flex flex-col gap-gutter-lg pt-4 border-t border-warm-stone">
-              <header className="flex flex-wrap items-end justify-between gap-4">
-                <div className="flex flex-col gap-1.5">
-                  <span className="inline-flex self-start items-center gap-1.5 px-3 py-1 rounded-full bg-pure-white border border-warm-stone font-label text-label-sm text-copper-deep">
-                    <span className="material-symbols-outlined text-label-sm" aria-hidden="true">
-                      auto_awesome
-                    </span>
-                    AI Comparative Insights
+              <header className="flex flex-col gap-1.5">
+                <span className="inline-flex self-start items-center gap-1.5 px-3 py-1 rounded-full bg-pure-white border border-warm-stone font-label text-label-sm text-copper-deep">
+                  <span className="material-symbols-outlined text-label-sm" aria-hidden="true">
+                    auto_awesome
                   </span>
-                  <h2 className="font-headline text-headline-lg text-charcoal">How the topic evolved</h2>
-                  <p className="font-body text-body-md text-light-on-surface-variant max-w-2xl">
-                    Observations grounded strictly in printed Budget speeches, distinguishing structural policy shifts from changes in framing.
-                  </p>
-                </div>
+                  AI Comparative Insights
+                </span>
+                <h2 className="font-headline text-headline-lg text-charcoal">How the topic evolved</h2>
+                <p className="font-body text-body-md text-light-on-surface-variant max-w-2xl">
+                  Observations grounded strictly in printed Budget speeches. Each one names the paragraphs it compares.
+                </p>
               </header>
 
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-gutter-lg items-stretch">
-                <article className="surface-3d-light tilt-3d lg:col-span-7 rounded-xl bg-pure-white/85 backdrop-blur-md border border-warm-stone p-6 shadow-md flex flex-col justify-between gap-4">
-                  <div className="flex flex-col gap-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="px-2.5 py-1 rounded-full bg-sage-tint text-on-sage-tint border border-soft-sage font-label text-label-sm">
-                        Policy Shift
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => focusYear(years.length - 1)}
-                        className="btn-3d inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-deep-forest-green text-on-forest hover:bg-dark-surface-container-high font-label text-label-sm tabular-nums transition-colors duration-state-change"
-                      >
-                        2022–23 → 2025–26
-                        <span className="material-symbols-outlined text-label-sm" aria-hidden="true">
-                          arrow_outward
-                        </span>
-                      </button>
-                    </div>
-                    <h3 className="font-headline text-headline-md text-charcoal">From Drone Trials to Targeted District Credit</h3>
-                    <p className="font-body text-body-lg text-light-on-surface-variant text-pretty">
-                      Between 2022–23 and 2025–26, Budget policy moved from pilot technology adoption (Kisan Drones in Para 31) and Digital Public Infrastructure (2023–24, Para 19) to direct credit expansion—raising the KCC subvention limit from ₹3 lakh to ₹5 lakh (Para 22) and targeting 100 low-productivity districts.
-                    </p>
-                  </div>
-                  <footer className="pt-3 border-t border-warm-stone flex flex-wrap items-center gap-3">
-                    <button
-                      type="button"
-                      onClick={() => focusYear(6)}
-                      className="font-label text-label-sm text-copper-deep hover:underline tabular-nums"
-                    >
-                      Inspect 2022–23 (Para 31)
-                    </button>
-                    <span className="text-warm-stone" aria-hidden="true">
-                      ·
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => focusYear(9)}
-                      className="font-label text-label-sm text-deep-forest-green hover:underline tabular-nums"
-                    >
-                      Inspect 2025–26 (Para 22)
-                    </button>
-                  </footer>
-                </article>
+              {aiNotice && (
+                <AiLimitNotice
+                  code={aiNotice.code}
+                  message={`Some year-to-year comparisons couldn't be written. ${aiNotice.message}`}
+                  onRetry={() => setReloadKey((k) => k + 1)}
+                />
+              )}
 
-                <div className="lg:col-span-5 flex flex-col gap-gutter-lg">
-                  <article className="surface-3d-light tilt-3d rounded-xl bg-pure-white border border-warm-stone p-5 shadow-md flex flex-col gap-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="px-2.5 py-1 rounded-full bg-light-secondary-container text-light-on-secondary-container border border-muted-copper font-label text-label-sm">
-                        Framing &amp; Emphasis
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-gutter-lg items-stretch">
+                {comparisons
+                  .filter((c) => c.status === 'ok' && c.framing_shift)
+                  .map((c) => (
+                    <article
+                      key={`${c.year_a_speech_id}-${c.year_b_speech_id}`}
+                      className="surface-3d-light rounded-xl bg-pure-white/85 border border-warm-stone p-6 shadow-md flex flex-col gap-3"
+                    >
+                      <span className="self-start px-2.5 py-1 rounded-full bg-deep-forest-green text-on-forest font-label text-label-sm tabular-nums">
+                        {speechLabelOf(c.year_a_speech_id)} → {speechLabelOf(c.year_b_speech_id)}
                       </span>
-                      <button
-                        type="button"
-                        onClick={() => focusYear(3)}
-                        className="btn-3d inline-flex items-center gap-1 px-3 py-1 rounded-full bg-warm-parchment text-charcoal border border-warm-stone hover:border-muted-copper font-label text-label-sm tabular-nums transition-colors duration-state-change"
-                      >
-                        2016–17 → 2019–20
-                      </button>
-                    </div>
-                    <h3 className="font-headline text-title-lg text-charcoal">Income Doubling Rhetoric to Ecological Framing</h3>
-                    <p className="font-body text-body-md text-light-on-surface-variant text-pretty">
-                      While 2016–17 framed agriculture around income targets and insurance (Para 18), 2019–20 shifted emphasis toward &ldquo;Back to Basics&rdquo; Zero Budget Farming and collective FPO scale (Para 48).
-                    </p>
-                  </article>
-
-                  <article className="surface-3d-dark tilt-3d rounded-xl bg-deep-forest-green text-on-forest border border-dark-outline-variant p-5 shadow-md flex flex-col gap-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="px-2.5 py-1 rounded-full bg-sage-tint text-on-sage-tint border border-soft-sage font-label text-label-sm">
-                        Policy Shift
+                      <p className="font-body text-body-lg text-charcoal text-pretty">{c.framing_shift.note}</p>
+                      <span className="font-label text-label-sm text-light-on-surface-variant tabular-nums">
+                        Para {c.framing_shift.year_a_para_no} → Para {c.framing_shift.year_b_para_no}
                       </span>
-                      <button
-                        type="button"
-                        onClick={() => focusYear(4)}
-                        className="btn-3d inline-flex items-center gap-1 px-3 py-1 rounded-full bg-dark-surface-container-high text-warm-parchment border border-muted-copper/60 hover:border-muted-copper font-label text-label-sm tabular-nums transition-colors duration-state-change"
-                      >
-                        2020–21 → 2024–25
-                      </button>
-                    </div>
-                    <h3 className="font-headline text-title-lg text-pure-white">Cold-Chain Logistics to Climate Resilience</h3>
-                    <p className="font-body text-body-md text-warm-stone text-pretty">
-                      2020–21 prioritized transport infrastructure (Kisan Rail, Para 27), whereas 2024–25 introduced 109 climate-resilient crop varieties and 400-district digital surveys (Para 14).
-                    </p>
-                  </article>
-                </div>
+                    </article>
+                  ))}
               </div>
+              {!aiNotice && !comparisons.some((c) => c.status === 'ok' && c.framing_shift) && (
+                <p className="font-body text-body-md text-light-on-surface-variant">
+                  No year-to-year comparison could be verified against the speech paragraphs for this topic.
+                </p>
+              )}
             </section>
           </div>
         )}
@@ -494,6 +318,18 @@ export default function YearByYearTopicTimeline() {
                 </div>
               </div>
             </div>
+          </section>
+        )}
+
+        {viewState === 'error' && error && (
+          <section className="max-w-3xl">
+            {error.code ? (
+              <AiLimitNotice code={error.code} message={error.message} onRetry={() => setReloadKey((k) => k + 1)} />
+            ) : (
+              <p role="alert" className="rounded-lg bg-light-secondary-container border border-muted-copper p-4 font-body text-body-md text-light-on-secondary-container">
+                {error.message}
+              </p>
+            )}
           </section>
         )}
 
@@ -520,13 +356,12 @@ export default function YearByYearTopicTimeline() {
               </div>
               <div className="pt-3 border-t border-soft-sage flex flex-wrap items-center justify-between gap-3">
                 <span className="font-label text-label-sm text-on-sage-tint">Return to Topics to select another domain</span>
-                <button
-                  type="button"
-                  onClick={() => setViewState('live')}
+                <Link
+                  to="/topics"
                   className="btn-3d px-4 py-2 rounded-md bg-deep-forest-green text-on-forest font-label text-label-lg"
                 >
-                  Restore Live Timeline
-                </button>
+                  Back to Topics
+                </Link>
               </div>
             </article>
           </section>

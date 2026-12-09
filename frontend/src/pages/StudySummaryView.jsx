@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { api } from '../api/client';
+import AiLimitNotice, { isAiLimitError } from '../components/AiLimitNotice';
 import AskDoubt from '../components/AskDoubt';
 import Navbar from '../components/Navbar';
 
@@ -15,6 +16,7 @@ export default function StudySummaryView({ onViewSource }) {
   const [status, setStatus] = useState('waking'); // 'waking' | 'ok' | 'insufficient' | 'unavailable'
   const [statusMessage, setStatusMessage] = useState('');
   const [mcqMessage, setMcqMessage] = useState('');
+  const [limitCode, setLimitCode] = useState('');
   const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
@@ -22,6 +24,7 @@ export default function StudySummaryView({ onViewSource }) {
     setStatus('waking');
     setStatusMessage('');
     setMcqMessage('');
+    setLimitCode('');
     setSummaryPoints([]);
     api
       .postStudy(budgetYear, speechType, topic)
@@ -43,7 +46,12 @@ export default function StudySummaryView({ onViewSource }) {
         if (!active) return;
         // Never show placeholder content: only verified summary points are displayed.
         setStatusMessage(err.message || 'Unable to load summary.');
-        setStatus('unavailable');
+        if (isAiLimitError(err)) {
+          setLimitCode(err.code);
+          setStatus('limit');
+        } else {
+          setStatus('unavailable');
+        }
       });
     return () => {
       active = false;
@@ -180,10 +188,6 @@ export default function StudySummaryView({ onViewSource }) {
           </p>
         )}
 
-        {status !== 'waking' && (
-          <AskDoubt budgetYear={budgetYear} speechType={speechType} topic={topic} onOpenSource={handleOpenSource} />
-        )}
-
         {status === 'waking' && (
           <div role="status" className="surface-3d-light rounded-lg bg-pure-white/80 backdrop-blur-md border border-warm-stone p-4 flex items-start gap-3">
             <span className="material-symbols-outlined text-deep-forest-green text-title-lg animate-spin" aria-hidden="true">
@@ -214,6 +218,10 @@ export default function StudySummaryView({ onViewSource }) {
           </div>
         )}
 
+        {status === 'limit' && (
+          <AiLimitNotice code={limitCode} message={statusMessage} onRetry={() => setReloadKey((k) => k + 1)} />
+        )}
+
         {status === 'unavailable' && (
           <div role="alert" className="surface-3d-light rounded-lg bg-light-secondary-container border border-muted-copper p-4 flex flex-col sm:flex-row sm:items-start gap-3">
             <span className="material-symbols-outlined text-light-on-secondary-container text-title-lg" aria-hidden="true">
@@ -231,6 +239,9 @@ export default function StudySummaryView({ onViewSource }) {
               Try again
             </button>
           </div>
+        )}
+        {status !== 'waking' && (
+          <AskDoubt budgetYear={budgetYear} speechType={speechType} topic={topic} onOpenSource={handleOpenSource} />
         )}
       </main>
     </div>

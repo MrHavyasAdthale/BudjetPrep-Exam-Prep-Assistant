@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { api } from '../api/client';
+import AiLimitNotice, { isAiLimitError } from './AiLimitNotice';
 
 const MAX_LEN = 300;
 
@@ -23,7 +24,13 @@ export default function AskDoubt({ budgetYear, speechType, topic, onOpenSource }
       const res = await api.askDoubt(budgetYear, speechType, topic, q);
       entry = { question: q, status: res.status, message: res.message, answer: res.answer || [] };
     } catch (err) {
-      entry = { question: q, status: 'error', message: err.message || 'Unable to answer right now.', answer: [] };
+      entry = {
+        question: q,
+        status: isAiLimitError(err) ? 'limit' : 'error',
+        code: err.code,
+        message: err.message || 'Unable to answer right now.',
+        answer: [],
+      };
     }
     setHistory((h) => [entry, ...h].slice(0, 5));
     if (entry.status === 'ok') setQuestion('');
@@ -102,6 +109,8 @@ export default function AskDoubt({ budgetYear, speechType, topic, onOpenSource }
                   Source-verified
                 </span>
               </>
+            ) : item.status === 'limit' ? (
+              <AiLimitNotice code={item.code} message={item.message} compact />
             ) : (
               <p
                 role="alert"

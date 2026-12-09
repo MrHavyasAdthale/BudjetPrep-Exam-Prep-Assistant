@@ -12,6 +12,8 @@ from dotenv import load_dotenv
 from groq import Groq
 from pydantic import BaseModel, Field
 
+from ai_errors import AIServiceError, budget_exhausted_error, classify_exception
+
 SYSTEM_PROMPT = """You are BudgetPrep, a strictly grounded Union Budget exam-prep assistant.
 
 Rules:
@@ -157,6 +159,7 @@ class GenerationResult:
     data: Optional[GeneratedStudySet] = None
     tokens_used: int = 0
     model: str = ""
+    error: Optional[AIServiceError] = None  # set when status == "temporarily_unavailable"
 
 
 def format_retrieved_paragraphs(
@@ -223,11 +226,8 @@ def generate_study_set(
         )
 
     if budget is not None and budget.remaining() <= 0:
-        return GenerationResult(
-            status="temporarily_unavailable",
-            message="Daily generation token budget exhausted. Please try again tomorrow.",
-            model=cfg.model,
-        )
+        err = budget_exhausted_error()
+        return GenerationResult(status="temporarily_unavailable", message=err.message, model=cfg.model, error=err)
 
     user_prompt = format_retrieved_paragraphs(
         budget_year,
@@ -270,18 +270,10 @@ def generate_study_set(
             else:
                 raise
     except Exception as exc:
-        msg = str(exc)
-        if "429" in msg or "rate" in msg.lower():
-            return GenerationResult(
-                status="temporarily_unavailable",
-                message="Generation service is rate-limited. Please try again shortly.",
-                model=cfg.model,
-            )
-        return GenerationResult(
-            status="temporarily_unavailable",
-            message=f"Generation request failed: {msg}",
-            model=cfg.model,
+        err = classify_exception(exc, "groq") or AIServiceError(
+            "service_error", "The AI service could not be reached. Please try again in a minute.", 60
         )
+        return GenerationResult(status="temporarily_unavailable", message=err.message, model=cfg.model, error=err)
 
     choice = resp.choices[0]
     usage = getattr(resp, "usage", None)
@@ -376,6 +368,7 @@ class AnswerResult:
     message: str
     data: Optional[GeneratedAnswer] = None
     tokens_used: int = 0
+    error: Optional[AIServiceError] = None
 
 
 def generate_answer(
@@ -392,10 +385,8 @@ def generate_answer(
     if not chunks:
         return AnswerResult(status="not_answerable", message="No retrieved paragraphs provided.")
     if budget is not None and budget.remaining() <= 0:
-        return AnswerResult(
-            status="temporarily_unavailable",
-            message="Daily generation token budget exhausted. Please try again tomorrow.",
-        )
+        err = budget_exhausted_error()
+        return AnswerResult(status="temporarily_unavailable", message=err.message, error=err)
 
     blocks = "\n".join(
         f'<paragraph para_no="{ch["para_no"]}" page="{ch["page"]}">\n{ch["text"]}\n</paragraph>' for ch in chunks
@@ -421,13 +412,10 @@ def generate_answer(
     try:
         resp = groq_client.chat.completions.create(**kwargs)
     except Exception as exc:
-        msg = str(exc)
-        if "429" in msg or "rate" in msg.lower():
-            return AnswerResult(
-                status="temporarily_unavailable",
-                message="Generation service is rate-limited. Please try again shortly.",
-            )
-        return AnswerResult(status="temporarily_unavailable", message="Generation request failed.")
+        err = classify_exception(exc, "groq") or AIServiceError(
+            "service_error", "The AI service could not be reached. Please try again in a minute.", 60
+        )
+        return AnswerResult(status="temporarily_unavailable", message=err.message, error=err)
 
     choice = resp.choices[0]
     usage = getattr(resp, "usage", None)

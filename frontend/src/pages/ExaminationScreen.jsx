@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { api } from '../api/client';
+import AiLimitNotice from '../components/AiLimitNotice';
 
 const LETTERS = ['A', 'B', 'C', 'D'];
 
@@ -15,6 +16,7 @@ export default function ExaminationScreen({
   // Only questions issued by the backend for this attempt are ever shown (no placeholders).
   const questions = state?.questions || [];
   const notice = state?.notice || '';
+  const noticeCode = state?.notice_code || '';
   const initialTotalSeconds = state?.total_seconds || 900;
 
   const submitDialogRef = useRef(null);
@@ -120,7 +122,12 @@ export default function ExaminationScreen({
         </div>
       </div>
 
-      {notice && (
+      {notice && noticeCode && (
+        <div className="max-w-4xl w-full mx-auto mt-4 px-gutter-md md:px-gutter-lg">
+          <AiLimitNotice code={noticeCode} message={notice} compact />
+        </div>
+      )}
+      {notice && !noticeCode && (
         <p className="max-w-4xl w-full mx-auto mt-4 px-gutter-md md:px-gutter-lg font-body text-body-md text-copper-deep" role="note">
           {notice}
         </p>

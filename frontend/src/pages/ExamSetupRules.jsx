@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { api } from '../api/client';
+import AiLimitNotice from '../components/AiLimitNotice';
 import Navbar from '../components/Navbar';
 
 const COUNT_OPTIONS = [
@@ -27,6 +28,7 @@ export default function ExamSetupRules({ onStartExam }) {
   const [rulesAccepted, setRulesAccepted] = useState(false);
   const [starting, setStarting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [errorCode, setErrorCode] = useState('');
 
   // Speech and topic choices come from the backend, so they always match what is indexed.
   useEffect(() => {
@@ -84,6 +86,7 @@ export default function ExamSetupRules({ onStartExam }) {
     }
     setStarting(true);
     setErrorMsg('');
+    setErrorCode('');
     try {
       // Questions are generated from the selected speech paragraphs and verified server-side,
       // so this can take a little while the first time.
@@ -92,6 +95,7 @@ export default function ExamSetupRules({ onStartExam }) {
     } catch (err) {
       // Never fall back to placeholder questions: show the reason instead.
       setErrorMsg(err.message || 'Unable to start exam.');
+      setErrorCode(err.code || '');
     } finally {
       setStarting(false);
     }
@@ -271,7 +275,8 @@ export default function ExamSetupRules({ onStartExam }) {
                   This can take up to a minute.
                 </p>
               )}
-              {errorMsg && (
+              {errorMsg && errorCode && <AiLimitNotice code={errorCode} message={errorMsg} compact />}
+              {errorMsg && !errorCode && (
                 <p className="rounded-md bg-light-secondary-container border border-muted-copper p-3 font-body text-body-md text-light-on-secondary-container" role="alert">
                   {errorMsg}
                 </p>

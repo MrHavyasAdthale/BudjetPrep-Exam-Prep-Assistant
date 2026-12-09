@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { api } from '../api/client';
+import AiLimitNotice from '../components/AiLimitNotice';
 import Navbar from '../components/Navbar';
 
 export default function TopicSelection() {
@@ -10,6 +11,7 @@ export default function TopicSelection() {
   const [topics, setTopics] = useState([]);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState('');
+  const [countsNotice, setCountsNotice] = useState(null);
 
   useEffect(() => {
     let active = true;
@@ -18,7 +20,9 @@ export default function TopicSelection() {
     api
       .getTopics(budgetYear, speechType)
       .then((res) => {
-        if (active) setTopics(res.topics || []);
+        if (!active) return;
+        setTopics(res.topics || []);
+        setCountsNotice(res.counts_notice || null);
       })
       .catch((err) => {
         if (active) setErrorMsg(err.message || 'Unable to load topics for this speech.');
@@ -82,6 +86,14 @@ export default function TopicSelection() {
           <p className="rounded-lg bg-light-secondary-container border border-muted-copper p-4 font-body text-body-md text-light-on-secondary-container" role="alert">
             {errorMsg}
           </p>
+        )}
+
+        {!loading && countsNotice && (
+          <AiLimitNotice
+            code={countsNotice.code}
+            message={`Topic coverage couldn't be checked, so every topic is shown. ${countsNotice.message}`}
+            compact
+          />
         )}
 
         {/* Asymmetrical Bento Grid of Topics */}

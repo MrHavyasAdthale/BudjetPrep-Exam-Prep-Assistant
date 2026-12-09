@@ -14,13 +14,15 @@ from pathlib import Path
 from typing import Any, Literal, Optional
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from google import genai
 from groq import Groq
 from pydantic import BaseModel, Field
 from supabase import Client, create_client
 
+from ai_errors import QUOTA_CODES, AIServiceError, classify_exception
 from generation import DailyTokenBudget, GenerationConfig, generate_answer, generate_study_set
 from guardrails import (
     AVAILABLE_YEARS,
@@ -53,6 +55,33 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+@app.exception_handler(AIServiceError)
+def _ai_error_handler(_request: Request, exc: AIServiceError) -> JSONResponse:
+    """Quota / rate-limit / provider errors reach the UI as {detail: {code, message, retry_after_seconds}}."""
+    headers = {"Retry-After": str(exc.retry_after_seconds)} if exc.retry_after_seconds else None
+    return JSONResponse(status_code=exc.http_status, content={"detail": exc.to_detail()}, headers=headers)
+
+
+def _retrieve(**kwargs: Any):
+    """retrieve_for_topic, with Gemini embedding quota/rate errors turned into AIServiceError."""
+    try:
+        return retrieve_for_topic(**kwargs)
+    except AIServiceError:
+        raise
+    except Exception as exc:
+        err = classify_exception(exc, "gemini")
+        if err is not None:
+            raise err from exc
+        raise
+
+
+def _raise_generation_error(result: Any) -> None:
+    """Turn a generation result that failed because of AI limits into an AIServiceError."""
+    err = getattr(result, "error", None)
+    if result.status == "temporarily_unavailable":
+        raise err or AIServiceError("service_error", result.message, 60)
+
 
 GEN_CONFIG = GenerationConfig.from_env()
 DAILY_BUDGET = DailyTokenBudget(limit=GEN_CONFIG.daily_token_budget)
@@ -157,6 +186,9 @@ def list_speeches() -> dict:
     return {"years": years}
 
 
+TOPIC_COUNTS_ERROR: dict[tuple[str, str], dict] = {}
+
+
 def _topic_evidence_counts(budget_year: str, speech_type: str) -> Optional[dict[str, int]]:
     """Count paragraphs in one speech that pass the retrieval threshold for each topic.
 
@@ -190,8 +222,12 @@ def _topic_evidence_counts(budget_year: str, speech_type: str) -> Optional[dict[
                 if h.get("budget_year") == budget_year and h.get("speech_type") == speech_type
             ]
             counts[t["name"]] = len(deduplicate_chunks(hits))
-    except Exception:
+    except Exception as exc:
+        err = classify_exception(exc, "gemini")
+        if err is not None:
+            TOPIC_COUNTS_ERROR[cache_key] = err.to_detail()
         return None
+    TOPIC_COUNTS_ERROR.pop(cache_key, None)
     TOPIC_AVAILABILITY_CACHE[cache_key] = counts
     return counts
 
@@ -240,6 +276,7 @@ def list_topics(
         "budget_year": norm_year,
         "speech_type": speech,
         "counts_checked": counts is not None,
+        "counts_notice": TOPIC_COUNTS_ERROR.get((norm_year, speech)) if counts is None else None,
         "topics": topics,
     }
 
@@ -253,7 +290,7 @@ def study_topic(req: StudyRequest) -> dict:
         raise HTTPException(status_code=code, detail=sel.message)
 
     supabase, gemini_client, groq_client = _get_clients()
-    ret = retrieve_for_topic(
+    ret = _retrieve(
         supabase=supabase,
         gemini_client=gemini_client,
         budget_year=sel.budget_year,
@@ -281,6 +318,7 @@ def study_topic(req: StudyRequest) -> dict:
         config=GEN_CONFIG,
         budget=DAILY_BUDGET,
     )
+    _raise_generation_error(gen)
     if gen.status != "ok" or gen.data is None:
         return {
             "status": gen.status,
@@ -364,7 +402,7 @@ def ask_doubt(req: AskRequest) -> dict:
     )
 
     supabase, gemini_client, groq_client = _get_clients()
-    ret = retrieve_for_topic(
+    ret = _retrieve(
         supabase=supabase,
         gemini_client=gemini_client,
         budget_year=sel.budget_year,
@@ -392,6 +430,7 @@ def ask_doubt(req: AskRequest) -> dict:
     )
     if gen.status == "not_answerable":
         return {**base, "status": "not_in_speech", "message": not_found}
+    _raise_generation_error(gen)
     if gen.status != "ok" or gen.data is None:
         return {**base, "status": gen.status, "message": gen.message}
 
@@ -480,14 +519,22 @@ def get_source(
 @app.get("/timeline")
 def get_timeline(topic: str = Query(default="Agriculture")) -> dict:
     supabase, gemini_client, groq_client = _get_clients()
-    res = build_topic_timeline(
-        supabase=supabase,
-        gemini_client=gemini_client,
-        groq_client=groq_client,
-        topic=topic,
-        config=GEN_CONFIG,
-        budget=DAILY_BUDGET,
-    )
+    try:
+        res = build_topic_timeline(
+            supabase=supabase,
+            gemini_client=gemini_client,
+            groq_client=groq_client,
+            topic=topic,
+            config=GEN_CONFIG,
+            budget=DAILY_BUDGET,
+        )
+    except AIServiceError:
+        raise
+    except Exception as exc:
+        err = classify_exception(exc, "gemini")
+        if err is not None:
+            raise err from exc
+        raise
     if res.status == "refused":
         raise HTTPException(status_code=422, detail=res.message)
     return {
@@ -508,6 +555,15 @@ def get_timeline(topic: str = Query(default="Agriculture")) -> dict:
             for y in res.years
         ],
         "comparisons": [asdict(c) for c in res.comparisons],
+        # First AI-limit problem hit while writing comparisons, so the UI can explain gaps.
+        "ai_notice": next(
+            (
+                {"code": c.error_code, "message": c.error_message, "retry_after_seconds": c.retry_after_seconds}
+                for c in res.comparisons
+                if c.error_code
+            ),
+            None,
+        ),
     }
 
 
@@ -564,15 +620,18 @@ def _add_to_pool(
     return added
 
 
-def _grow_pool(budget_year: str, speech_type: str, topic: str, max_calls: int) -> tuple[int, int, Optional[str]]:
+def _grow_pool(
+    budget_year: str, speech_type: str, topic: str, max_calls: int
+) -> tuple[int, int, Optional[Any]]:
     """Generate and validate new MCQs for one speech+topic from a random paragraph sample.
 
-    Returns (questions_added, generation_calls_used, note_or_None).
+    Returns (questions_added, generation_calls_used, note) where note is None, a
+    message string, or an AIServiceError when the AI quota/rate limit was hit.
     """
     if max_calls <= 0:
         return 0, 0, None
     supabase, gemini_client, groq_client = _get_clients()
-    ret = retrieve_for_topic(
+    ret = _retrieve(
         supabase=supabase,
         gemini_client=gemini_client,
         budget_year=budget_year,
@@ -605,7 +664,7 @@ def _grow_pool(budget_year: str, speech_type: str, topic: str, max_calls: int) -
         )
         calls += 1
         if gen.status == "temporarily_unavailable":
-            note = gen.message
+            note = gen.error or AIServiceError("service_error", gen.message, 60)
             break
         if gen.status != "ok" or gen.data is None:
             continue
@@ -664,6 +723,7 @@ def exam_setup(req: ExamSetupRequest) -> dict:
 
     # 2. Grow pools with fresh, validated questions where they are too small.
     calls_left = EXAM_MAX_GENERATION_CALLS
+    ai_error: Optional[AIServiceError] = None
     for _round in range(3):
         progressed = False
         for combo in combos:
@@ -672,10 +732,17 @@ def exam_setup(req: ExamSetupRequest) -> dict:
             pool = QUESTION_POOL.get(_pool_key(*combo), [])
             if len(pool) >= target_pool:
                 continue
-            added, used, note = _grow_pool(*combo, max_calls=1)
+            try:
+                added, used, note = _grow_pool(*combo, max_calls=1)
+            except AIServiceError as exc:  # e.g. Gemini embedding quota during retrieval
+                added, used, note = 0, 0, exc
             calls_left -= used
             progressed = progressed or added > 0
-            if note and note not in notes:
+            if isinstance(note, AIServiceError):
+                ai_error = note
+                if note.code in QUOTA_CODES:
+                    calls_left = 0  # stop calling the AI; serve what the pool already has
+            elif note and note not in notes:
                 notes.append(note)
         if calls_left <= 0 or not progressed:
             break
@@ -695,6 +762,8 @@ def exam_setup(req: ExamSetupRequest) -> dict:
     random.shuffle(selected)
     selected = selected[:need]
 
+    if not selected and ai_error is not None:
+        raise ai_error
     if not selected:
         raise HTTPException(
             status_code=503,
@@ -712,6 +781,8 @@ def exam_setup(req: ExamSetupRequest) -> dict:
             f"Only {len(selected)} of {need} questions could be generated and verified against "
             "the selected speech paragraphs. The exam uses only these, rather than unsupported questions."
         )
+        if ai_error is not None:
+            notice += " " + ai_error.message
 
     total_seconds = len(selected) * SECONDS_PER_QUESTION
     allocs = _allocate_question_times(selected, total_seconds)
@@ -749,6 +820,7 @@ def exam_setup(req: ExamSetupRequest) -> dict:
         "total_seconds": total_seconds,
         "requested_count": need,
         "notice": notice,
+        "notice_code": ai_error.code if (notice and ai_error is not None) else None,
         "questions": client_questions,
     }
 
