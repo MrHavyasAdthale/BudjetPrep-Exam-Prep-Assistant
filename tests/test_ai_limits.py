@@ -8,6 +8,8 @@ from unittest.mock import MagicMock
 import pytest
 
 import main as api_main
+
+TEST_USER = api_main.AuthUser(id="00000000-0000-0000-0000-000000000001", email="student@example.com")
 from ai_errors import AIServiceError, budget_exhausted_error, classify_exception
 from generation import AnswerResult, DailyTokenBudget, GenerationResult, generate_answer, generate_study_set
 from retrieval import RetrievalResult
@@ -111,7 +113,7 @@ def test_study_raises_specific_error_and_handler_returns_429(monkeypatch):
         api_main, "generate_study_set", lambda **k: GenerationResult(status="temporarily_unavailable", message=err.message, error=err)
     )
     with pytest.raises(AIServiceError) as exc:
-        api_main.study_topic(api_main.StudyRequest(budget_year="2025-26", speech_type="Full", topic="Agriculture"))
+        api_main.study_topic(api_main.StudyRequest(budget_year="2025-26", speech_type="Full", topic="Agriculture"), user=TEST_USER)
     resp = api_main._ai_error_handler(None, exc.value)
     assert resp.status_code == 429
     assert resp.headers["retry-after"] == "9"
@@ -127,7 +129,8 @@ def test_gemini_quota_during_retrieval_becomes_ai_error(monkeypatch):
     monkeypatch.setattr(api_main, "retrieve_for_topic", _boom)
     with pytest.raises(AIServiceError) as exc:
         api_main.ask_doubt(
-            api_main.AskRequest(budget_year="2025-26", speech_type="Full", topic="Agriculture", question="What is the KCC limit?")
+            api_main.AskRequest(budget_year="2025-26", speech_type="Full", topic="Agriculture", question="What is the KCC limit?"),
+            user=TEST_USER,
         )
     assert exc.value.code == "quota_exhausted"
 
@@ -141,14 +144,16 @@ def test_ask_reports_budget_exhausted(monkeypatch):
     )
     with pytest.raises(AIServiceError) as exc:
         api_main.ask_doubt(
-            api_main.AskRequest(budget_year="2025-26", speech_type="Full", topic="Agriculture", question="What is the KCC limit?")
+            api_main.AskRequest(budget_year="2025-26", speech_type="Full", topic="Agriculture", question="What is the KCC limit?"),
+            user=TEST_USER,
         )
     assert exc.value.code == "budget_exhausted"
 
 
 def _exam(n):
     return api_main.exam_setup(
-        api_main.ExamSetupRequest(speeches=["2025–26 Full"], topics=["Agriculture"], question_count=n, rules_accepted=True)
+        api_main.ExamSetupRequest(speeches=["2025–26 Full"], topics=["Agriculture"], question_count=n, rules_accepted=True),
+        user=TEST_USER,
     )
 
 

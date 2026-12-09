@@ -3,49 +3,22 @@ import { Link } from 'react-router-dom';
 import { api } from '../api/client';
 import Navbar from '../components/Navbar';
 
-const DEFAULT_STRENGTHS = [
-  { topic: 'Agriculture', accuracy: 88, barClass: 'bg-deep-forest-green', textClass: 'text-deep-forest-green' },
-  { topic: 'Banking & Financial Sector', accuracy: 81, barClass: 'bg-soft-sage', textClass: 'text-deep-forest-green' },
-  { topic: 'Income Tax', accuracy: 74, barClass: 'bg-muted-copper', textClass: 'text-copper-deep' },
-  { topic: 'MSME & Industry', accuracy: 54, barClass: 'bg-light-error', textClass: 'text-light-error' },
-];
-
-const DEFAULT_HISTORY = [
-  {
-    id: 'h1',
-    date: '07 Dec 2026',
-    label: '2025–26 Full · Agriculture & Banking (10 MCQs)',
-    score: '8.0 + 2.35 = 10.35',
-    status: 'Completed',
-    terminated: false,
-  },
-  {
-    id: 'h2',
-    date: '05 Dec 2026',
-    label: '2024–25 Full · Income Tax & MSME (15 MCQs)',
-    score: '11.0 + 2.80 = 13.80',
-    status: 'Completed',
-    terminated: false,
-  },
-  {
-    id: 'h3',
-    date: '02 Dec 2026',
-    label: '2024–25 Interim · Infrastructure (5 MCQs)',
-    score: '2.0 + 0.45 = 2.45',
-    status: 'Ended: left exam window',
-    terminated: true,
-  },
-];
-
 export default function DashboardAnalytics() {
+  // Every number here comes from the student's own saved activity (see backend/progress.py).
   const [data, setData] = useState({
-    streakDays: 14,
-    level: 7,
-    levelTitle: 'Fiscal Analyst',
-    xp: 2480,
-    xpTarget: 3000,
-    strengths: DEFAULT_STRENGTHS,
-    history: DEFAULT_HISTORY,
+    name: '',
+    streakDays: 0,
+    level: 1,
+    levelTitle: '',
+    xp: 0,
+    xpTarget: 500,
+    strengths: [],
+    history: [],
+    week: [],
+    trend: [],
+    totals: {},
+    overallAccuracy: null,
+    lastStudy: null,
   });
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState('');
@@ -57,13 +30,19 @@ export default function DashboardAnalytics() {
       .then((res) => {
         if (!active) return;
         setData({
-          streakDays: res.streakDays ?? 14,
-          level: res.level ?? 7,
-          levelTitle: res.levelTitle ?? 'Fiscal Analyst',
-          xp: res.xp ?? 2480,
-          xpTarget: res.xpTarget ?? 3000,
-          strengths: res.strengths?.length ? res.strengths : DEFAULT_STRENGTHS,
-          history: res.history?.length ? res.history : DEFAULT_HISTORY,
+          name: res.name || '',
+          streakDays: res.streakDays ?? 0,
+          level: res.level ?? 1,
+          levelTitle: res.levelTitle ?? '',
+          xp: res.xp ?? 0,
+          xpTarget: res.xpTarget ?? 500,
+          strengths: res.strengths || [],
+          history: res.history || [],
+          week: res.week || [],
+          trend: res.trend || [],
+          totals: res.totals || {},
+          overallAccuracy: res.overallAccuracy ?? null,
+          lastStudy: res.lastStudy || null,
         });
       })
       .catch((err) => {
@@ -77,9 +56,15 @@ export default function DashboardAnalytics() {
     };
   }, []);
 
-  const { streakDays, level, levelTitle, xp, xpTarget, strengths, history } = data;
-  const pct = Math.round((xp / xpTarget) * 100);
-  const weekDays = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
+  const { streakDays, level, levelTitle, xp, xpTarget, strengths, history, week, trend, totals, overallAccuracy, lastStudy } =
+    data;
+  const levelStart = (level - 1) * 500;
+  const pct = Math.max(0, Math.min(100, Math.round(((xp - levelStart) / (xpTarget - levelStart || 1)) * 100)));
+
+  // Chart geometry for the last (up to) 6 exams: x from 58 to 526, y = 160 (0%) to 30 (100%).
+  const chartX = (i) => (trend.length <= 1 ? 292 : 58 + (i * (526 - 58)) / (trend.length - 1));
+  const chartY = (pctValue) => 160 - (Math.max(0, Math.min(100, pctValue)) / 100) * 130;
+  const accuracyPoints = trend.map((t, i) => `${chartX(i)},${chartY(t.accuracy)}`).join(' ');
 
   return (
     <div className="bg-warm-parchment text-charcoal font-body min-h-screen relative overflow-x-hidden">
@@ -156,7 +141,7 @@ export default function DashboardAnalytics() {
                 <div>
                   <h2 className="font-headline text-headline-md text-deep-forest-green">Union Budget 2025–26</h2>
                   <p className="font-body text-body-md text-light-on-surface-variant mt-1.5">
-                    &ldquo;The loan limit under the Modified Interest Subvention Scheme will be enhanced from ₹3 lakh to ₹5 lakh for KCC.&rdquo;
+                    &ldquo;The loan limit under the Modified Interest Subvention Scheme will be enhanced from ₹3 lakh to 5 lakh for loans taken through the KCC.&rdquo;
                   </p>
                 </div>
 
@@ -164,16 +149,22 @@ export default function DashboardAnalytics() {
 
                 <div className="grid grid-cols-3 gap-3 text-center">
                   <div className="rounded-md bg-pure-white p-2.5 border border-warm-stone">
-                    <span className="font-headline text-title-lg text-deep-forest-green tabular-nums block">10</span>
-                    <span className="font-label text-label-sm text-light-on-surface-variant">Speeches</span>
+                    <span className="font-headline text-title-lg text-deep-forest-green tabular-nums block">
+                      {totals.examsCompleted ?? 0}
+                    </span>
+                    <span className="font-label text-label-sm text-light-on-surface-variant">Your exams</span>
                   </div>
                   <div className="rounded-md bg-pure-white p-2.5 border border-warm-stone">
-                    <span className="font-headline text-title-lg text-copper-deep tabular-nums block">92</span>
-                    <span className="font-label text-label-sm text-light-on-surface-variant">Citations</span>
+                    <span className="font-headline text-title-lg text-copper-deep tabular-nums block">
+                      {totals.correctAnswers ?? 0}
+                    </span>
+                    <span className="font-label text-label-sm text-light-on-surface-variant">Correct</span>
                   </div>
                   <div className="rounded-md bg-pure-white p-2.5 border border-warm-stone">
-                    <span className="font-headline text-title-lg text-deep-forest-green tabular-nums block">84%</span>
-                    <span className="font-label text-label-sm text-light-on-surface-variant">Accuracy</span>
+                    <span className="font-headline text-title-lg text-deep-forest-green tabular-nums block">
+                      {overallAccuracy == null ? '–' : `${overallAccuracy}%`}
+                    </span>
+                    <span className="font-label text-label-sm text-light-on-surface-variant">Your accuracy</span>
                   </div>
                 </div>
               </article>
@@ -183,6 +174,11 @@ export default function DashboardAnalytics() {
       </section>
 
       <main className="max-w-7xl mx-auto px-gutter-md md:px-gutter-lg py-gutter-xl flex flex-col gap-gutter-xl">
+        {errorMsg && (
+          <p role="alert" className="rounded-lg bg-light-secondary-container border border-muted-copper p-4 font-body text-body-md text-light-on-secondary-container">
+            Your progress couldn&apos;t be loaded: {errorMsg}
+          </p>
+        )}
         <section className="grid grid-cols-1 lg:grid-cols-12 gap-gutter-lg items-start">
           {/* Sticky Learning-Progress Anchor */}
           <aside className="lg:col-span-4 lg:sticky lg:top-24 flex flex-col gap-gutter-lg">
@@ -206,21 +202,25 @@ export default function DashboardAnalytics() {
               </div>
 
               <div className="grid grid-cols-7 gap-1.5 text-center pt-2 border-t border-dark-outline-variant">
-                {weekDays.map((day, idx) => (
-                  <div key={`${day}-${idx}`} className="flex flex-col items-center gap-1.5">
-                    {idx < 6 ? (
+                {week.map((day) => (
+                  <div key={day.date} className="flex flex-col items-center gap-1.5">
+                    {day.active ? (
                       <span className="w-8 h-8 rounded-full bg-sage-container text-on-sage-container border border-soft-sage/50 inline-flex items-center justify-center">
                         <span className="material-symbols-outlined text-label-lg" aria-hidden="true">
                           check
                         </span>
                       </span>
                     ) : (
-                      <span className="w-8 h-8 rounded-full bg-dark-surface-container-highest border border-muted-copper inline-flex items-center justify-center">
-                        <span className="w-2.5 h-2.5 rounded-full bg-muted-copper" />
+                      <span
+                        className={`w-8 h-8 rounded-full bg-dark-surface-container-highest inline-flex items-center justify-center ${
+                          day.today ? 'border border-muted-copper' : 'border border-dark-outline-variant'
+                        }`}
+                      >
+                        {day.today && <span className="w-2.5 h-2.5 rounded-full bg-muted-copper" />}
                       </span>
                     )}
-                    <span className={`font-label text-label-sm ${idx === 6 ? 'text-dark-secondary' : 'text-warm-stone'}`}>
-                      {day}
+                    <span className={`font-label text-label-sm ${day.today ? 'text-dark-secondary' : 'text-warm-stone'}`}>
+                      {day.label}
                     </span>
                   </div>
                 ))}
@@ -272,13 +272,13 @@ export default function DashboardAnalytics() {
                   <span className="material-symbols-outlined text-label-sm" aria-hidden="true">
                     military_tech
                   </span>
-                  KCC &amp; Agri Master
+                  {totals.studySessions ?? 0} summaries studied
                 </span>
                 <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-light-secondary-container text-light-on-secondary-container border border-muted-copper font-label text-label-sm">
                   <span className="material-symbols-outlined text-label-sm" aria-hidden="true">
                     bolt
                   </span>
-                  Speed Bonus 3x
+                  {totals.doubtsAnswered ?? 0} doubts answered
                 </span>
               </div>
             </article>
@@ -292,59 +292,51 @@ export default function DashboardAnalytics() {
                 <div>
                   <h2 className="font-headline text-headline-md text-charcoal">Recent Scores &amp; Performance</h2>
                   <p className="font-body text-body-md text-light-on-surface-variant">
-                    Accuracy % &amp; Base + Time-Bonus trend across last 6 timed exams
+                    Accuracy across your last {trend.length || 6} timed exams
                   </p>
                 </div>
                 <div className="flex items-center gap-4">
                   <span className="inline-flex items-center gap-1.5 font-label text-label-sm text-deep-forest-green">
                     <span className="w-2.5 h-2.5 rounded-full bg-deep-forest-green" /> Accuracy %
                   </span>
-                  <span className="inline-flex items-center gap-1.5 font-label text-label-sm text-copper-deep">
-                    <span className="w-2.5 h-2.5 rounded-full bg-muted-copper" /> Time Bonus
-                  </span>
+
                 </div>
               </header>
 
               <div className="w-full rounded-lg bg-warm-parchment border border-warm-stone p-4">
-                <svg
-                  viewBox="0 0 560 195"
-                  className="w-full h-52"
-                  role="img"
-                  aria-label="Performance trend across last 6 exams showing accuracy rising from 60% to 85%"
-                >
-                  <defs>
-                    <linearGradient id="forestArea" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#183C32" stopOpacity="0.22" />
-                      <stop offset="100%" stopColor="#183C32" stopOpacity="0.01" />
-                    </linearGradient>
-                  </defs>
-                  <line x1="44" y1="30" x2="540" y2="30" stroke="#D8CDBB" strokeDasharray="4 4" strokeWidth="1" />
-                  <line x1="44" y1="75" x2="540" y2="75" stroke="#D8CDBB" strokeDasharray="4 4" strokeWidth="1" />
-                  <line x1="44" y1="120" x2="540" y2="120" stroke="#D8CDBB" strokeDasharray="4 4" strokeWidth="1" />
-                  <line x1="44" y1="160" x2="540" y2="160" stroke="#D8CDBB" strokeWidth="1" />
-
-                  <text x="8" y="34" fill="#404944" fontSize="11" fontFamily="Manrope">100%</text>
-                  <text x="14" y="79" fill="#404944" fontSize="11" fontFamily="Manrope">75%</text>
-                  <text x="14" y="124" fill="#404944" fontSize="11" fontFamily="Manrope">50%</text>
-
-                  <path d="M58,105 L152,90 L246,98 L340,68 L434,58 L526,44 L526,160 L58,160 Z" fill="url(#forestArea)" />
-                  <polyline fill="none" stroke="#183C32" strokeWidth="2.5" points="58,105 152,90 246,98 340,68 434,58 526,44" />
-                  <polyline fill="none" stroke="#B47752" strokeWidth="2" strokeDasharray="5 3" points="58,132 152,122 246,126 340,104 434,96 526,82" />
-
-                  <circle cx="58" cy="105" r="4" fill="#183C32" />
-                  <circle cx="152" cy="90" r="4" fill="#183C32" />
-                  <circle cx="246" cy="98" r="4" fill="#183C32" />
-                  <circle cx="340" cy="68" r="4" fill="#183C32" />
-                  <circle cx="434" cy="58" r="4" fill="#183C32" />
-                  <circle cx="526" cy="44" r="5" fill="#B47752" stroke="#FFFFFF" strokeWidth="2" />
-
-                  <text x="46" y="180" fill="#404944" fontSize="11" fontFamily="Manrope">Ex 1</text>
-                  <text x="140" y="180" fill="#404944" fontSize="11" fontFamily="Manrope">Ex 2</text>
-                  <text x="234" y="180" fill="#404944" fontSize="11" fontFamily="Manrope">Ex 3</text>
-                  <text x="328" y="180" fill="#404944" fontSize="11" fontFamily="Manrope">Ex 4</text>
-                  <text x="422" y="180" fill="#404944" fontSize="11" fontFamily="Manrope">Ex 5</text>
-                  <text x="514" y="180" fill="#183C32" fontSize="11" fontWeight="600" fontFamily="Manrope">Ex 6</text>
-                </svg>
+                {trend.length === 0 ? (
+                  <p className="font-body text-body-md text-light-on-surface-variant py-10 text-center">
+                    Your accuracy trend appears here after your first timed exam.
+                  </p>
+                ) : (
+                  <svg
+                    viewBox="0 0 560 195"
+                    className="w-full h-52"
+                    role="img"
+                    aria-label={`Accuracy across your last ${trend.length} exams: ${trend.map((t) => `${t.accuracy}%`).join(', ')}`}
+                  >
+                    {[30, 75, 120].map((y) => (
+                      <line key={y} x1="44" y1={y} x2="540" y2={y} stroke="#D8CDBB" strokeDasharray="4 4" strokeWidth="1" />
+                    ))}
+                    <line x1="44" y1="160" x2="540" y2="160" stroke="#D8CDBB" strokeWidth="1" />
+                    <text x="8" y="34" fill="#404944" fontSize="11" fontFamily="Manrope">100%</text>
+                    <text x="14" y="98" fill="#404944" fontSize="11" fontFamily="Manrope">50%</text>
+                    <text x="20" y="164" fill="#404944" fontSize="11" fontFamily="Manrope">0%</text>
+                    {trend.length > 1 && (
+                      <polyline fill="none" stroke="#183C32" strokeWidth="2.5" points={accuracyPoints} />
+                    )}
+                    {trend.map((t, i) => (
+                      <g key={t.id}>
+                        <circle cx={chartX(i)} cy={chartY(t.accuracy)} r="4" fill="#183C32">
+                          <title>{`${t.date}: ${t.accuracy}% accuracy, +${t.timeBonus} time bonus (${t.questions} MCQs)`}</title>
+                        </circle>
+                        <text x={chartX(i) - 14} y="180" fill="#404944" fontSize="11" fontFamily="Manrope">
+                          {t.date}
+                        </text>
+                      </g>
+                    ))}
+                  </svg>
+                )}
               </div>
             </article>
 
@@ -357,6 +349,11 @@ export default function DashboardAnalytics() {
                 </header>
 
                 <div className="flex flex-col gap-3.5">
+                  {strengths.length === 0 && (
+                    <p className="font-body text-body-md text-light-on-surface-variant">
+                      Take a timed exam to see your accuracy by topic.
+                    </p>
+                  )}
                   {strengths.map((item) => (
                     <div key={item.topic}>
                       <div className="flex items-center justify-between mb-1">
@@ -374,26 +371,33 @@ export default function DashboardAnalytics() {
               </article>
 
               <article className="md:col-span-5 surface-3d-light tilt-3d rounded-xl bg-pure-white/75 backdrop-blur-md border border-warm-stone p-6 shadow-md flex flex-col justify-between gap-gutter-md">
-                <header className="flex items-start justify-between gap-2">
-                  <div>
-                    <span className="font-label text-label-sm text-copper-deep">2025–26 Full</span>
-                    <h2 className="font-headline text-headline-md text-charcoal mt-0.5">Active Study Target</h2>
-                  </div>
-                  <span className="px-2.5 py-1 rounded-full bg-sage-tint text-on-sage-tint border border-soft-sage font-label text-label-sm">
-                    5 / 7 Read
+                <header>
+                  <span className="font-label text-label-sm text-copper-deep">
+                    {lastStudy ? `${lastStudy.budgetYear} ${lastStudy.speechType} · ${lastStudy.date}` : 'Get started'}
                   </span>
+                  <h2 className="font-headline text-headline-md text-charcoal mt-0.5">
+                    {lastStudy ? 'Continue studying' : 'Start your first topic'}
+                  </h2>
                 </header>
 
                 <p className="font-body text-body-md text-light-on-surface-variant text-pretty">
-                  Continue Agriculture (Para 22 · KCC Enhancement) or launch a 10-question timed exam across 2024–25 and 2025–26 speeches.
+                  {lastStudy
+                    ? `You last studied ${lastStudy.topic}. Re-read the summary or test yourself with a timed exam.`
+                    : 'Pick a Budget year and topic to read a source-verified summary.'}
                 </p>
 
                 <footer className="pt-3 border-t border-warm-stone flex items-center justify-between gap-2">
                   <Link
-                    to="/summary?topic=Agriculture"
+                    to={
+                      lastStudy
+                        ? `/summary?year=${encodeURIComponent(lastStudy.budgetYear)}&speech=${encodeURIComponent(
+                            lastStudy.speechType
+                          )}&topic=${encodeURIComponent(lastStudy.topic)}`
+                        : '/study'
+                    }
                     className="inline-flex items-center gap-1.5 font-label text-label-lg text-deep-forest-green hover:text-copper-deep transition-colors duration-state-change"
                   >
-                    Resume Agriculture
+                    {lastStudy ? `Resume ${lastStudy.topic}` : 'Choose a speech'}
                     <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
                       arrow_forward
                     </span>
@@ -424,6 +428,13 @@ export default function DashboardAnalytics() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-warm-stone">
+                    {history.length === 0 && (
+                      <tr>
+                        <td colSpan={5} className="py-4 font-body text-body-md text-light-on-surface-variant">
+                          No exams yet. Your completed exams will be listed here.
+                        </td>
+                      </tr>
+                    )}
                     {history.map((row) => (
                       <tr key={row.id}>
                         <td className="py-3.5 pr-4 font-label text-label-sm text-light-on-surface-variant tabular-nums">

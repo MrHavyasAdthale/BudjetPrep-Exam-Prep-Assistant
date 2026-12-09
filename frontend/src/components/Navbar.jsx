@@ -1,9 +1,23 @@
 import { useRef } from 'react';
-import { Link, useLocation } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { useAuth } from '../auth/AuthProvider';
 
-export default function Navbar({ userLabel = 'Aarav Mehta · UPSC CSE' }) {
+const TARGET_LABELS = { upsc: 'UPSC CSE', banking: 'Banking', ssc: 'SSC' };
+
+export default function Navbar({ userLabel }) {
   const drawerRef = useRef(null);
   const { pathname } = useLocation();
+  const navigate = useNavigate();
+  const { user, signOut } = useAuth();
+  const meta = user?.user_metadata || {};
+  const label =
+    userLabel ||
+    [meta.full_name || user?.email, TARGET_LABELS[meta.exam_target]].filter(Boolean).join(' · ') ||
+    'Sign in';
+  const handleSignOut = async () => {
+    await signOut();
+    navigate('/login', { replace: true });
+  };
 
   const isStudy =
     pathname.startsWith('/study') ||
@@ -52,13 +66,22 @@ export default function Navbar({ userLabel = 'Aarav Mehta · UPSC CSE' }) {
           </div>
 
           <div className="flex items-center gap-gutter-sm">
-            <Link
-              to="/login"
-              className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-full bg-dark-surface-container border border-dark-outline-variant hover:border-muted-copper/60 transition-colors"
-            >
+            <span className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-full bg-dark-surface-container border border-dark-outline-variant">
               <span className="w-2 h-2 rounded-full bg-soft-sage" aria-hidden="true" />
-              <span className="font-label text-label-sm text-warm-parchment">{userLabel}</span>
-            </Link>
+              <span className="font-label text-label-sm text-warm-parchment">{label}</span>
+            </span>
+            {user && (
+              <button
+                type="button"
+                onClick={handleSignOut}
+                className="hidden sm:inline-flex items-center gap-1 px-3 py-1.5 rounded-md text-warm-stone hover:text-pure-white hover:bg-dark-surface-container font-label text-label-sm transition-colors"
+              >
+                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                  logout
+                </span>
+                Sign out
+              </button>
+            )}
             <button
               type="button"
               onClick={() => drawerRef.current?.showModal()}
@@ -106,6 +129,11 @@ export default function Navbar({ userLabel = 'Aarav Mehta · UPSC CSE' }) {
           <Link to="/timeline" onClick={() => drawerRef.current?.close()} className={drawerLinkClass(pathname === '/timeline')}>
             Topic Timeline
           </Link>
+          {user && (
+            <button type="button" onClick={handleSignOut} className="text-left px-3.5 py-2.5 rounded-md text-warm-stone font-label text-label-lg">
+              Sign out ({label})
+            </button>
+          )}
         </nav>
       </dialog>
     </>

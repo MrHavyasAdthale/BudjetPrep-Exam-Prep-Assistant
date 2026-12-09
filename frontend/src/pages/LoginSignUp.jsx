@@ -1,23 +1,73 @@
-import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { useAuth } from '../auth/AuthProvider';
 
 export default function LoginSignUp({ onAuthSubmit }) {
   const navigate = useNavigate();
+  const location = useLocation();
+  const { configured, session, signIn, signUp, resetPassword } = useAuth();
+  const returnTo = location.state?.from || '/dashboard';
   const [authMode, setAuthMode] = useState('signin');
+  const [busy, setBusy] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
+  const [infoMsg, setInfoMsg] = useState('');
   const [fullName, setFullName] = useState('');
   const [examTrack, setExamTrack] = useState('upsc');
-  const [email, setEmail] = useState('aarav.mehta@aspirant.in');
-  const [password, setPassword] = useState('Budget2025!');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
 
   const isSignup = authMode === 'signup';
 
-  const handleSubmit = (e) => {
+  // Already signed in (or just confirmed the email link): go straight in.
+  useEffect(() => {
+    if (session) navigate(returnTo, { replace: true });
+  }, [session, navigate, returnTo]);
+
+  const handleSubmit = async (e) => {
     e.preventDefault();
     if (onAuthSubmit) {
       onAuthSubmit({ mode: authMode, fullName, examTrack, email, password });
-    } else {
-      navigate('/dashboard');
+      return;
+    }
+    if (!configured) {
+      setErrorMsg('Sign-in is not set up yet (missing Supabase settings on the website).');
+      return;
+    }
+    setBusy(true);
+    setErrorMsg('');
+    setInfoMsg('');
+    try {
+      if (isSignup) {
+        if (password.length < 8) throw new Error('Use a password of at least 8 characters.');
+        const { needsConfirmation } = await signUp({ email, password, fullName: fullName.trim(), examTarget: examTrack });
+        if (needsConfirmation) {
+          setInfoMsg(`Account created. We sent a confirmation link to ${email}. Open it, then sign in here.`);
+          setAuthMode('signin');
+        }
+      } else {
+        await signIn(email, password);
+      }
+    } catch (err) {
+      setErrorMsg(err.message || 'Something went wrong. Please try again.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleReset = async (e) => {
+    e.preventDefault();
+    setErrorMsg('');
+    setInfoMsg('');
+    if (!email) {
+      setErrorMsg('Type your email address first, then click "Forgot password?".');
+      return;
+    }
+    try {
+      await resetPassword(email);
+      setInfoMsg(`If an account exists for ${email}, a password reset link is on its way.`);
+    } catch (err) {
+      setErrorMsg(err.message || 'Could not send the reset email.');
     }
   };
 
@@ -139,7 +189,9 @@ export default function LoginSignUp({ onAuthSubmit }) {
                       <input
                         id="full-name"
                         type="text"
-                        placeholder="Aarav Mehta"
+                        placeholder="Your name"
+                        required
+                        autoComplete="name"
                         value={fullName}
                         onChange={(e) => setFullName(e.target.value)}
                         className="w-full rounded-md bg-pure-white border border-warm-stone px-3.5 py-2.5 font-body text-body-md text-charcoal placeholder:text-light-outline focus:border-deep-forest-green focus:ring-1 focus:ring-deep-forest-green"
@@ -171,6 +223,7 @@ export default function LoginSignUp({ onAuthSubmit }) {
                   <input
                     id="email"
                     type="email"
+                    autoComplete="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     required
@@ -183,7 +236,7 @@ export default function LoginSignUp({ onAuthSubmit }) {
                     <label htmlFor="password" className="font-label text-label-lg text-charcoal">
                       Password
                     </label>
-                    <a href="#reset" className="font-label text-label-sm text-copper-deep hover:underline">
+                    <a href="#reset" onClick={handleReset} className="font-label text-label-sm text-copper-deep hover:underline">
                       Forgot password?
                     </a>
                   </div>
@@ -191,6 +244,8 @@ export default function LoginSignUp({ onAuthSubmit }) {
                     <input
                       id="password"
                       type={showPassword ? 'text' : 'password'}
+                      autoComplete={isSignup ? 'new-password' : 'current-password'}
+                      minLength={isSignup ? 8 : undefined}
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       required
@@ -209,12 +264,23 @@ export default function LoginSignUp({ onAuthSubmit }) {
                   </div>
                 </div>
 
+                {errorMsg && (
+                  <p role="alert" className="rounded-md bg-light-secondary-container border border-muted-copper p-3 font-body text-body-md text-light-on-secondary-container">
+                    {errorMsg}
+                  </p>
+                )}
+                {infoMsg && (
+                  <p role="status" className="rounded-md bg-sage-tint border border-soft-sage p-3 font-body text-body-md text-on-sage-tint">
+                    {infoMsg}
+                  </p>
+                )}
                 <button
                   type="submit"
+                  disabled={busy}
                   className="btn-3d w-full mt-2 inline-flex items-center justify-center gap-2 px-5 py-3 rounded-md bg-deep-forest-green text-on-forest border border-deep-forest-green hover:bg-dark-surface-container-high focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-muted-copper transition-colors duration-state-change ease-state-change"
                 >
                   <span className="font-label text-label-lg">
-                    {isSignup ? 'Create Aspirant Account' : 'Sign In to BudgetPrep'}
+                    {busy ? 'Please wait…' : isSignup ? 'Create Aspirant Account' : 'Sign In to BudgetPrep'}
                   </span>
                   <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
                     arrow_forward

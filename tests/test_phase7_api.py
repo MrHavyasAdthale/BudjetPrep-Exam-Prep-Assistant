@@ -5,6 +5,8 @@ from fastapi import HTTPException
 
 import main as api_main
 
+TEST_USER = api_main.AuthUser(id="00000000-0000-0000-0000-000000000001", email="student@example.com")
+
 
 def test_health_speeches_topics_source_and_dashboard():
     assert api_main.health()["status"] == "ok"
@@ -18,13 +20,13 @@ def test_health_speeches_topics_source_and_dashboard():
     source = api_main.get_source(year="2025-26", speech="Full", para="22")
     assert "Kisan Credit Cards" in source["verbatimText"]
 
-    dash = api_main.dashboard_summary()
+    dash = api_main.dashboard_summary(user=TEST_USER)
     assert "streakDays" in dash
 
 
 def test_exam_lifecycle_setup_answer_submit_results(seeded_pool):
     with pytest.raises(HTTPException) as exc:
-        api_main.exam_setup(api_main.ExamSetupRequest(rules_accepted=False, question_count=3))
+        api_main.exam_setup(api_main.ExamSetupRequest(rules_accepted=False, question_count=3), user=TEST_USER)
     assert exc.value.status_code == 422
 
     setup = api_main.exam_setup(
@@ -33,7 +35,8 @@ def test_exam_lifecycle_setup_answer_submit_results(seeded_pool):
             topics=["Agriculture"],
             question_count=3,
             rules_accepted=True,
-        )
+        ),
+        user=TEST_USER,
     )
     attempt_id = setup["attempt_id"]
     questions = setup["questions"]
@@ -42,24 +45,26 @@ def test_exam_lifecycle_setup_answer_submit_results(seeded_pool):
     assert sum(q["allocatedSeconds"] for q in questions) == setup["total_seconds"]
 
     # Options are shuffled per attempt, so read this attempt's correct index server-side.
-    correct = api_main.EXAM_ATTEMPTS[attempt_id]["questions"][0]["correct_index"]
+    correct = api_main._STORE_OVERRIDE.get_attempt(TEST_USER.id, attempt_id)["questions"][0]["correct_index"]
     saved = api_main.exam_save_answer(
         attempt_id,
         api_main.ExamAnswerRequest(question_id=questions[0]["id"], option_index=correct),
+        user=TEST_USER,
     )
     assert saved["saved"] is True
 
-    res = api_main.exam_submit(attempt_id, api_main.ExamSubmitRequest(terminated_reason=None))
+    res = api_main.exam_submit(attempt_id, api_main.ExamSubmitRequest(terminated_reason=None), user=TEST_USER)
     assert float(res["baseMarks"]) == 1.0
 
-    fetched = api_main.exam_results(attempt_id)
+    fetched = api_main.exam_results(attempt_id, user=TEST_USER)
     assert fetched["attempt_id"] == attempt_id
 
 
 def test_study_refuses_off_topic_input():
     with pytest.raises(HTTPException) as exc:
         api_main.study_topic(
-            api_main.StudyRequest(budget_year="2025-26", speech_type="Full", topic="Cryptocurrency")
+            api_main.StudyRequest(budget_year="2025-26", speech_type="Full", topic="Cryptocurrency"),
+            user=TEST_USER,
         )
     assert exc.value.status_code == 422
 
@@ -88,7 +93,8 @@ def test_exam_respects_question_count_and_varies_between_attempts(seeded_pool):
         return api_main.exam_setup(
             api_main.ExamSetupRequest(
                 speeches=["2025–26 Full"], topics=["Agriculture"], question_count=n, rules_accepted=True
-            )
+            ),
+            user=TEST_USER,
         )
 
     first = _start(5)
@@ -108,7 +114,8 @@ def test_exam_reports_shortfall_instead_of_inventing_questions(seeded_pool):
     res = api_main.exam_setup(
         api_main.ExamSetupRequest(
             speeches=["2025–26 Full"], topics=["Agriculture"], question_count=20, rules_accepted=True
-        )
+        ),
+        user=TEST_USER,
     )
     assert len(res["questions"]) == 12
     assert res["notice"] and "12 of 20" in res["notice"]
@@ -121,7 +128,8 @@ def test_exam_with_empty_pool_and_no_generation_is_an_error(monkeypatch):
         api_main.exam_setup(
             api_main.ExamSetupRequest(
                 speeches=["2025–26 Full"], topics=["Agriculture"], question_count=5, rules_accepted=True
-            )
+            ),
+            user=TEST_USER,
         )
     assert exc.value.status_code == 503
 
@@ -206,7 +214,7 @@ def _patch_live(monkeypatch, summary=True, mcqs_per_call=5):
 def test_study_returns_summary_even_when_mcqs_are_insufficient(monkeypatch):
     monkeypatch.setattr(api_main, "QUESTION_POOL", {})
     _patch_live(monkeypatch, mcqs_per_call=2)
-    res = api_main.study_topic(api_main.StudyRequest(budget_year="2025-26", speech_type="Full", topic="Agriculture"))
+    res = api_main.study_topic(api_main.StudyRequest(budget_year="2025-26", speech_type="Full", topic="Agriculture"), user=TEST_USER)
     assert res["status"] == "ok"
     assert len(res["summary_points"]) == 3
     assert res["mcq_status"] == "insufficient_source_material"
@@ -220,10 +228,11 @@ def test_exam_generates_validated_questions_when_pool_is_empty(monkeypatch):
     res = api_main.exam_setup(
         api_main.ExamSetupRequest(
             speeches=["2025–26 Full"], topics=["Agriculture"], question_count=5, rules_accepted=True
-        )
+        ),
+        user=TEST_USER,
     )
     assert len(res["questions"]) == 5
-    attempt = api_main.EXAM_ATTEMPTS[res["attempt_id"]]
+    attempt = api_main._STORE_OVERRIDE.get_attempt(TEST_USER.id, res["attempt_id"])
     for q in attempt["questions"]:
         # Each served question cites a retrieved paragraph and its correct option is in that paragraph
         para = next(c for c in _CHUNKS if c["para_no"] == q["para_no"])

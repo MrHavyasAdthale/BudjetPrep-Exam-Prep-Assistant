@@ -1,12 +1,17 @@
+import { getAccessToken } from '../lib/supabase';
+
 const API_BASE = (import.meta.env.VITE_API_URL || 'http://localhost:8000').replace(/\/+$/, '');
 
 async function request(path, options = {}) {
+  // Send the Supabase login token so the backend knows which student this is.
+  const token = await getAccessToken();
   const res = await fetch(`${API_BASE}${path}`, {
+    ...options,
     headers: {
       'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(options.headers || {}),
     },
-    ...options,
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -64,4 +69,5 @@ export const api = {
     }),
   getExamResults: (attemptId) => request(`/exam/${encodeURIComponent(attemptId)}/results`),
   getDashboard: () => request('/dashboard'),
+  getMe: () => request('/me'),
 };

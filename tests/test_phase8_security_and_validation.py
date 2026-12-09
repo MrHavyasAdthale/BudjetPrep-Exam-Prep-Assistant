@@ -7,6 +7,8 @@ import pytest
 from fastapi import HTTPException
 
 import main as api_main
+
+TEST_USER = api_main.AuthUser(id="00000000-0000-0000-0000-000000000001", email="student@example.com")
 from generation import GeneratedStudySet, MCQItem, SummaryPoint
 from guardrails import validate_study_set
 
@@ -40,7 +42,8 @@ def test_EC_SEC_04_EC_EXS_07_exam_setup_never_leaks_answers(seeded_pool):
             topics=["Agriculture"],
             question_count=5,
             rules_accepted=True,
-        )
+        ),
+        user=TEST_USER,
     )
     for q in setup["questions"]:
         assert "correct_index" not in q

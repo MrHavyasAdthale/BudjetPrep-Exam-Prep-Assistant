@@ -28,3 +28,13 @@ def seeded_pool(monkeypatch):
     monkeypatch.setattr(api_main, "SERVED_COUNT", {})
     monkeypatch.setattr(api_main, "_grow_pool", lambda *a, **k: (0, 1, None))
     return api_main.QUESTION_POOL[key]
+
+
+@pytest.fixture(autouse=True)
+def memory_user_store(monkeypatch):
+    """Every test gets a fresh in-memory user store instead of Supabase."""
+    from user_store import MemoryUserStore
+
+    store = MemoryUserStore()
+    monkeypatch.setattr(api_main, "_STORE_OVERRIDE", store)
+    return store

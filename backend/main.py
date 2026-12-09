@@ -14,7 +14,10 @@ from pathlib import Path
 from typing import Any, Literal, Optional
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Query, Request
+import hashlib
+import logging
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from google import genai
@@ -36,7 +39,11 @@ from guardrails import (
 )
 from retrieval import DEFAULT_MIN_SIMILARITY, deduplicate_chunks, embed_query_cached, retrieve_for_topic
 from timeline import build_topic_timeline
+from progress import build_dashboard
 from topics import TOPIC_CATALOG
+from user_store import SupabaseUserStore, UserStore
+
+logger = logging.getLogger("budgetprep")
 
 load_dotenv(".env")
 load_dotenv("backend/.env")
@@ -88,8 +95,6 @@ DAILY_BUDGET = DailyTokenBudget(limit=GEN_CONFIG.daily_token_budget)
 QUERY_EMBED_CACHE: dict[str, list[float]] = {}
 
 # In-memory exam & question-bank stores (backed by Supabase in Phase 6A/6B)
-EXAM_ATTEMPTS: dict[str, dict[str, Any]] = {}
-EXAM_HISTORY: list[dict[str, Any]] = []
 
 # Validated MCQ pool, keyed by "year|speech_type|topic". Every entry was generated
 # from retrieved paragraphs and passed guardrails.validate_mcqs, so each one cites
@@ -131,6 +136,58 @@ def _get_clients() -> tuple[Client, Any, Groq]:
         genai.Client(api_key=gemini_key),
         Groq(api_key=groq_key),
     )
+
+
+# ---------------------------------------------------------------- auth + user data store
+
+class AuthUser(BaseModel):
+    id: str
+    email: Optional[str] = None
+
+
+AUTH_CACHE_SECONDS = 300
+_AUTH_CACHE: dict[str, tuple[AuthUser, float]] = {}
+_STORE_OVERRIDE: Optional[UserStore] = None  # tests set this to a MemoryUserStore
+
+
+def _get_store() -> UserStore:
+    if _STORE_OVERRIDE is not None:
+        return _STORE_OVERRIDE
+    supabase, _, _ = _get_clients()
+    return SupabaseUserStore(supabase)
+
+
+def current_user(authorization: Optional[str] = Header(default=None)) -> AuthUser:
+    """Verify the Supabase login token sent by the frontend (Authorization: Bearer <token>)."""
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise HTTPException(status_code=401, detail="Please sign in to use BudgetPrep.")
+    token = authorization.split(" ", 1)[1].strip()
+    key = hashlib.sha256(token.encode()).hexdigest()
+    cached = _AUTH_CACHE.get(key)
+    if cached and cached[1] > time.time():
+        return cached[0]
+    supabase, _, _ = _get_clients()
+    try:
+        resp = supabase.auth.get_user(token)
+        sb_user = getattr(resp, "user", None)
+    except Exception:
+        sb_user = None
+    if sb_user is None:
+        raise HTTPException(status_code=401, detail="Your session has expired. Please sign in again.")
+    user = AuthUser(id=str(sb_user.id), email=getattr(sb_user, "email", None))
+    if len(_AUTH_CACHE) > 5000:
+        _AUTH_CACHE.clear()
+    _AUTH_CACHE[key] = (user, time.time() + AUTH_CACHE_SECONDS)
+    return user
+
+
+def _record(kind: str, user: AuthUser, row: dict) -> None:
+    """Best-effort history logging for study/doubt: a storage hiccup must not hide the answer."""
+    try:
+        store = _get_store()
+        (store.record_study if kind == "study" else store.record_doubt)(user.id, row)
+    except Exception:
+        logger.exception("Could not save %s history for user %s", kind, user.id)
 
 
 def _normalize_year(year: str) -> str:
@@ -282,7 +339,24 @@ def list_topics(
 
 
 @app.post("/study")
-def study_topic(req: StudyRequest) -> dict:
+def study_topic(req: StudyRequest, user: AuthUser = Depends(current_user)) -> dict:
+    res = _study_topic(req)
+    _record(
+        "study",
+        user,
+        {
+            "budget_year": res["budget_year"],
+            "speech_type": res["speech_type"],
+            "topic": res["topic"],
+            "status": res["status"],
+            "summary_points": len(res.get("summary_points") or []),
+            "mcqs": len(res.get("mcqs") or []),
+        },
+    )
+    return res
+
+
+def _study_topic(req: StudyRequest) -> dict:
     norm_year = _normalize_year(req.budget_year)
     sel = validate_selection(norm_year, req.speech_type, req.topic)
     if not sel.allowed:
@@ -379,8 +453,25 @@ ASK_TOP_K = 6
 
 
 @app.post("/ask")
-def ask_doubt(req: AskRequest) -> dict:
+def ask_doubt(req: AskRequest, user: AuthUser = Depends(current_user)) -> dict:
     """Answer a student's doubt only from paragraphs of the selected speech."""
+    res = _ask_doubt(req)
+    _record(
+        "doubt",
+        user,
+        {
+            "budget_year": res["budget_year"],
+            "speech_type": res["speech_type"],
+            "topic": req.topic,
+            "question": res["question"],
+            "status": res["status"],
+            "answer": [{"text": a["text"], "para_no": a["para_no"], "page": a["page"]} for a in res["answer"]],
+        },
+    )
+    return res
+
+
+def _ask_doubt(req: AskRequest) -> dict:
     norm_year = _normalize_year(req.budget_year)
     sel = validate_selection(norm_year, req.speech_type, req.topic)
     if not sel.allowed:
@@ -517,7 +608,7 @@ def get_source(
 
 
 @app.get("/timeline")
-def get_timeline(topic: str = Query(default="Agriculture")) -> dict:
+def get_timeline(topic: str = Query(default="Agriculture"), user: AuthUser = Depends(current_user)) -> dict:
     supabase, gemini_client, groq_client = _get_clients()
     try:
         res = build_topic_timeline(
@@ -694,7 +785,7 @@ def _shuffle_options(q: dict) -> dict:
 
 
 @app.post("/exam/setup")
-def exam_setup(req: ExamSetupRequest) -> dict:
+def exam_setup(req: ExamSetupRequest, user: AuthUser = Depends(current_user)) -> dict:
     if not req.rules_accepted:
         raise HTTPException(status_code=422, detail="Pre-exam rules must be accepted before starting.")
 
@@ -789,20 +880,27 @@ def exam_setup(req: ExamSetupRequest) -> dict:
 
     attempt_id = str(uuid.uuid4())
     started_at = time.time()
-    EXAM_ATTEMPTS[attempt_id] = {
+    attempt = {
         "attempt_id": attempt_id,
         "speeches": req.speeches,
         "topics": req.topics,
+        "requested_count": need,
         "started_at": started_at,
         "total_seconds": total_seconds,
         "questions": selected,
         "allocations": allocs,
         "answers": {},
-        "question_started_at": started_at,
         "terminated_reason": None,
         "submitted_at": None,
         "result": None,
     }
+    try:
+        _get_store().create_attempt(user.id, attempt)
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("Could not save exam attempt for user %s", user.id)
+        raise HTTPException(status_code=503, detail="Your exam could not be saved, so it was not started. Please try again.")
 
     client_questions = [
         {
@@ -825,9 +923,17 @@ def exam_setup(req: ExamSetupRequest) -> dict:
     }
 
 
+def _load_attempt(user: AuthUser, attempt_id: str) -> Optional[dict]:
+    try:
+        uuid.UUID(attempt_id)
+    except ValueError:
+        return None
+    return _get_store().get_attempt(user.id, attempt_id)
+
+
 @app.post("/exam/{attempt_id}/answer")
-def exam_save_answer(attempt_id: str, req: ExamAnswerRequest) -> dict:
-    attempt = EXAM_ATTEMPTS.get(attempt_id)
+def exam_save_answer(attempt_id: str, req: ExamAnswerRequest, user: AuthUser = Depends(current_user)) -> dict:
+    attempt = _load_attempt(user, attempt_id)
     if attempt is None:
         raise HTTPException(status_code=404, detail="Exam attempt not found.")
     if attempt["submitted_at"] is not None:
@@ -842,10 +948,7 @@ def exam_save_answer(attempt_id: str, req: ExamAnswerRequest) -> dict:
     if elapsed_total > attempt["total_seconds"] + 2:
         raise HTTPException(status_code=409, detail="Exam deadline has passed.")
 
-    attempt["answers"][req.question_id] = {
-        "option_index": req.option_index,
-        "answered_at": now,
-    }
+    _get_store().save_answer(user.id, attempt_id, req.question_id, req.option_index, now)
     return {"saved": True, "question_id": req.question_id}
 
 
@@ -946,61 +1049,42 @@ def _score_attempt(attempt: dict, terminated_reason: Optional[str]) -> dict:
         "items": items,
     }
     attempt["result"] = result
-    EXAM_HISTORY.insert(
-        0,
-        {
-            "id": attempt["attempt_id"],
-            "date": "Today",
-            "label": result["subtitle"],
-            "score": f"{result['baseMarks']} {result['timeBonus']} = {result['totalScore']}",
-            "status": status_label,
-            "terminated": terminated,
-        },
-    )
+    attempt["stats"] = {
+        "correct": correct_count,
+        "wrong": wrong_count,
+        "unanswered": unanswered_count,
+        "accuracy_pct": accuracy_pct,
+    }
     return result
 
 
 @app.post("/exam/{attempt_id}/submit")
-def exam_submit(attempt_id: str, req: ExamSubmitRequest) -> dict:
-    attempt = EXAM_ATTEMPTS.get(attempt_id)
+def exam_submit(attempt_id: str, req: ExamSubmitRequest, user: AuthUser = Depends(current_user)) -> dict:
+    attempt = _load_attempt(user, attempt_id)
     if attempt is None:
         raise HTTPException(status_code=404, detail="Exam attempt not found.")
     if attempt["result"] is not None:
         return attempt["result"]
-    return _score_attempt(attempt, req.terminated_reason)
+    result = _score_attempt(attempt, req.terminated_reason)
+    _get_store().finish_attempt(user.id, attempt)
+    return result
 
 
 @app.get("/exam/{attempt_id}/results")
-def exam_results(attempt_id: str) -> dict:
-    attempt = EXAM_ATTEMPTS.get(attempt_id)
+def exam_results(attempt_id: str, user: AuthUser = Depends(current_user)) -> dict:
+    attempt = _load_attempt(user, attempt_id)
     if attempt is None or attempt["result"] is None:
         raise HTTPException(status_code=404, detail="Exam results not found.")
     return attempt["result"]
 
 
+@app.get("/me")
+def me(user: AuthUser = Depends(current_user)) -> dict:
+    profile = _get_store().get_profile(user.id) or {}
+    return {"id": user.id, "email": user.email, "full_name": profile.get("full_name"), "exam_target": profile.get("exam_target")}
+
+
 @app.get("/dashboard")
-def dashboard_summary() -> dict:
-    return {
-        "streakDays": 14,
-        "level": 7,
-        "levelTitle": "Fiscal Analyst",
-        "xp": 2480,
-        "xpTarget": 3000,
-        "strengths": [
-            {"topic": "Agriculture", "accuracy": 88, "barClass": "bg-deep-forest-green", "textClass": "text-deep-forest-green"},
-            {"topic": "Banking & Financial Sector", "accuracy": 81, "barClass": "bg-soft-sage", "textClass": "text-deep-forest-green"},
-            {"topic": "Income Tax", "accuracy": 74, "barClass": "bg-muted-copper", "textClass": "text-copper-deep"},
-            {"topic": "MSME & Industry", "accuracy": 54, "barClass": "bg-light-error", "textClass": "text-light-error"},
-        ],
-        "history": EXAM_HISTORY
-        or [
-            {
-                "id": "h1",
-                "date": "07 Dec 2026",
-                "label": "2025–26 Full · Agriculture & Banking (10 MCQs)",
-                "score": "8.0 + 2.35 = 10.35",
-                "status": "Completed",
-                "terminated": False,
-            }
-        ],
-    }
+def dashboard_summary(user: AuthUser = Depends(current_user)) -> dict:
+    store = _get_store()
+    return build_dashboard(store.activity(user.id), store.get_profile(user.id))

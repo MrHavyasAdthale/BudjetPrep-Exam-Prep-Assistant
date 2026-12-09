@@ -8,6 +8,8 @@ import pytest
 from fastapi import HTTPException
 
 import main as api_main
+
+TEST_USER = api_main.AuthUser(id="00000000-0000-0000-0000-000000000001", email="student@example.com")
 from generation import AnswerResult, AnswerSentence, GeneratedAnswer, generate_answer
 from guardrails import validate_answer_sentences
 from retrieval import RetrievalResult
@@ -58,7 +60,7 @@ def test_answer_is_returned_with_paragraph_citation(monkeypatch):
         ),
     )
     captured = _patch(monkeypatch, answer=ans)
-    res = api_main.ask_doubt(_req("What is the new KCC loan limit?"))
+    res = api_main.ask_doubt(_req("What is the new KCC loan limit?"), user=TEST_USER)
     assert res["status"] == "ok"
     assert res["answer"] == [
         {
@@ -75,7 +77,7 @@ def test_answer_is_returned_with_paragraph_citation(monkeypatch):
 
 def test_off_topic_question_with_no_matching_paragraph_is_declined(monkeypatch):
     _patch(monkeypatch, retrieval_status="insufficient_source_material", answer=None)
-    res = api_main.ask_doubt(_req("Who won the cricket world cup?"))
+    res = api_main.ask_doubt(_req("Who won the cricket world cup?"), user=TEST_USER)
     assert res["status"] == "not_in_speech"
     assert res["answer"] == []
     assert "does not answer" in res["message"]
@@ -83,7 +85,7 @@ def test_off_topic_question_with_no_matching_paragraph_is_declined(monkeypatch):
 
 def test_model_saying_not_answerable_is_declined(monkeypatch):
     _patch(monkeypatch, answer=AnswerResult(status="not_answerable", message="no"))
-    res = api_main.ask_doubt(_req("What is the GDP growth forecast for 2030?"))
+    res = api_main.ask_doubt(_req("What is the GDP growth forecast for 2030?"), user=TEST_USER)
     assert res["status"] == "not_in_speech"
 
 
@@ -100,14 +102,14 @@ def test_unverifiable_answer_is_not_shown(monkeypatch):
         ),
     )
     _patch(monkeypatch, answer=ans)
-    res = api_main.ask_doubt(_req("What is the new KCC loan limit?"))
+    res = api_main.ask_doubt(_req("What is the new KCC loan limit?"), user=TEST_USER)
     assert res["status"] == "not_in_speech"
     assert res["answer"] == []
 
 
 def test_invalid_selection_and_short_question_are_rejected():
     with pytest.raises(HTTPException) as exc:
-        api_main.ask_doubt(_req("What is the new KCC loan limit?", topic="Cryptocurrency"))
+        api_main.ask_doubt(_req("What is the new KCC loan limit?", topic="Cryptocurrency"), user=TEST_USER)
     assert exc.value.status_code == 422
     with pytest.raises(Exception):
         _req("hi")  # pydantic min_length=5
