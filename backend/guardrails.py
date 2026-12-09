@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Literal, Optional
 
-from generation import GeneratedStudySet, MCQItem, SummaryPoint
+from generation import AnswerSentence, GeneratedStudySet, MCQItem, SummaryPoint
 from topics import TOPIC_CATALOG, all_topic_names
 
 AVAILABLE_YEARS: tuple[str, ...] = (
@@ -342,3 +342,34 @@ def validate_study_set(
         mcqs=valid_mcqs[:required_mcqs],
         rejected_reasons=rejected,
     )
+
+
+def validate_answer_sentences(
+    sentences: list[AnswerSentence],
+    retrieved_chunks: list[dict],
+    budget_year: str,
+    speech_type: str,
+) -> tuple[list[AnswerSentence], list[str]]:
+    """Keep only answer sentences that cite a retrieved same-speech paragraph and use only its numbers."""
+    retrieved_by_para = {str(ch["para_no"]).strip(): ch for ch in retrieved_chunks}
+    kept: list[AnswerSentence] = []
+    rejected: list[str] = []
+    for s in sentences:
+        pno = str(s.para_no).strip()
+        text = (s.text or "").strip()
+        ch = retrieved_by_para.get(pno)
+        if not text:
+            continue
+        if ch is None:
+            rejected.append(f"Answer sentence cited unretrieved para_no '{pno}'.")
+            continue
+        if ch.get("budget_year") != budget_year or ch.get("speech_type") != speech_type:
+            rejected.append(f"Answer sentence cited cross-speech para_no '{pno}'.")
+            continue
+        exempt = _metadata_exempt_numbers(budget_year, pno, ch.get("page"))
+        ungrounded = extract_numbers(text) - extract_numbers(ch["text"]) - exempt
+        if ungrounded:
+            rejected.append(f"Answer sentence has ungrounded number(s) {sorted(ungrounded)} for para {pno}.")
+            continue
+        kept.append(AnswerSentence(text=text, para_no=pno))
+    return kept, rejected

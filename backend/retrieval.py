@@ -110,8 +110,13 @@ def retrieve_for_topic(
     min_similarity: float = DEFAULT_MIN_SIMILARITY,
     min_evidence_chunks: int = DEFAULT_MIN_EVIDENCE_CHUNKS,
     query_cache: Optional[dict[str, list[float]]] = None,
+    query_text: Optional[str] = None,
 ) -> RetrievalResult:
-    """Run speech-filtered semantic search and enforce the strict evidence gate."""
+    """Run speech-filtered semantic search and enforce the strict evidence gate.
+
+    ``query_text`` (e.g. a student's doubt question) is embedded instead of the
+    topic's catalog query when given; the caller must length-check it.
+    """
     if speech_type not in ("Interim", "Full"):
         raise ValueError(f"Invalid speech_type: {speech_type!r}")
     clean_topic = sanitize_topic(topic)
@@ -126,7 +131,8 @@ def retrieve_for_topic(
         )
 
     # Embed the catalog's descriptive query text (bare topic names retrieve poorly)
-    query_vec = embed_query_cached(gemini_client, topic_query_text(clean_topic), cache=query_cache)
+    embed_text = query_text.strip() if query_text else topic_query_text(clean_topic)
+    query_vec = embed_query_cached(gemini_client, embed_text, cache=query_cache)
     rpc_resp = supabase.rpc(
         "match_chunks_by_speech",
         {

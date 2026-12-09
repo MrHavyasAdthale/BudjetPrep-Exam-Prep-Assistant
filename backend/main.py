@@ -21,12 +21,13 @@ from groq import Groq
 from pydantic import BaseModel, Field
 from supabase import Client, create_client
 
-from generation import DailyTokenBudget, GenerationConfig, generate_study_set
+from generation import DailyTokenBudget, GenerationConfig, generate_answer, generate_study_set
 from guardrails import (
     AVAILABLE_YEARS,
     INTERIM_YEARS,
     PENDING_YEARS,
     normalize_for_match,
+    validate_answer_sentences,
     validate_mcqs,
     validate_selection,
     validate_study_set,
@@ -111,6 +112,13 @@ class StudyRequest(BaseModel):
     budget_year: str
     speech_type: Literal["Interim", "Full"] = "Full"
     topic: str
+
+
+class AskRequest(BaseModel):
+    budget_year: str
+    speech_type: Literal["Interim", "Full"] = "Full"
+    topic: str
+    question: str = Field(min_length=5, max_length=300)
 
 
 class ExamSetupRequest(BaseModel):
@@ -326,6 +334,91 @@ def study_topic(req: StudyRequest) -> dict:
             for idx, sp in enumerate(val.summary_points)
         ],
         "mcqs": [asdict(m) for m in val.mcqs],
+    }
+
+
+ASK_TOP_K = 6
+
+
+@app.post("/ask")
+def ask_doubt(req: AskRequest) -> dict:
+    """Answer a student's doubt only from paragraphs of the selected speech."""
+    norm_year = _normalize_year(req.budget_year)
+    sel = validate_selection(norm_year, req.speech_type, req.topic)
+    if not sel.allowed:
+        code = 404 if sel.status == "speech_unavailable" else 422
+        raise HTTPException(status_code=code, detail=sel.message)
+    question = " ".join(req.question.split())
+    if len(question) < 5:
+        raise HTTPException(status_code=422, detail="Please type a longer question.")
+
+    base = {
+        "budget_year": sel.budget_year,
+        "speech_type": sel.speech_type,
+        "question": question,
+        "answer": [],
+    }
+    not_found = (
+        f"The {sel.budget_year} {sel.speech_type} Budget speech does not answer this question, "
+        "so BudgetPrep cannot answer it. Ask about something announced in this speech."
+    )
+
+    supabase, gemini_client, groq_client = _get_clients()
+    ret = retrieve_for_topic(
+        supabase=supabase,
+        gemini_client=gemini_client,
+        budget_year=sel.budget_year,
+        speech_type=sel.speech_type,
+        topic=sel.topic,
+        top_k=ASK_TOP_K,
+        min_evidence_chunks=1,
+        query_cache=QUERY_EMBED_CACHE,
+        query_text=question,
+    )
+    if ret.status == "speech_unavailable":
+        return {**base, "status": "speech_unavailable", "message": ret.message}
+    if ret.status != "ok":
+        # Nothing in this speech is close to the question: off-topic or not covered.
+        return {**base, "status": "not_in_speech", "message": not_found}
+
+    gen = generate_answer(
+        groq_client=groq_client,
+        budget_year=sel.budget_year,
+        speech_type=sel.speech_type,
+        question=question,
+        chunks=ret.chunks,
+        config=GEN_CONFIG,
+        budget=DAILY_BUDGET,
+    )
+    if gen.status == "not_answerable":
+        return {**base, "status": "not_in_speech", "message": not_found}
+    if gen.status != "ok" or gen.data is None:
+        return {**base, "status": gen.status, "message": gen.message}
+
+    kept, _rejected = validate_answer_sentences(
+        gen.data.sentences, ret.chunks, sel.budget_year, sel.speech_type
+    )
+    if not kept:
+        return {
+            **base,
+            "status": "not_in_speech",
+            "message": "An answer could not be verified against the speech paragraphs, so none is shown.",
+        }
+
+    chunk_meta = {str(c["para_no"]): c for c in ret.chunks}
+    return {
+        **base,
+        "status": "ok",
+        "message": "Every sentence is checked against its cited paragraph.",
+        "answer": [
+            {
+                "text": a.text,
+                "para_no": a.para_no,
+                "page": chunk_meta[a.para_no]["page"],
+                "officialUrl": chunk_meta[a.para_no].get("official_url", "https://www.indiabudget.gov.in"),
+            }
+            for a in kept
+        ],
     }
 
 

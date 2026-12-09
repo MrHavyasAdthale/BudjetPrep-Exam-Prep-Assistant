@@ -29,6 +29,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ budget_year, speech_type, topic }),
     }),
+  askDoubt: (budget_year, speech_type, topic, question) =>
+    request('/ask', {
+      method: 'POST',
+      body: JSON.stringify({ budget_year, speech_type, topic, question }),
+    }),
   getSource: (year, speech, para) =>
     request(
       `/source?year=${encodeURIComponent(year)}&speech=${encodeURIComponent(speech)}&para=${encodeURIComponent(para)}`

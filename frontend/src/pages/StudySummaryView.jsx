@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { api } from '../api/client';
+import AskDoubt from '../components/AskDoubt';
 import Navbar from '../components/Navbar';
 
 export default function StudySummaryView({ onViewSource }) {
@@ -177,6 +178,10 @@ export default function StudySummaryView({ onViewSource }) {
           <p className="rounded-lg bg-sage-tint border border-soft-sage p-4 font-body text-body-md text-on-sage-tint" role="note">
             {mcqMessage} The summary above is still fully source-verified.
           </p>
+        )}
+
+        {status !== 'waking' && (
+          <AskDoubt budgetYear={budgetYear} speechType={speechType} topic={topic} onOpenSource={handleOpenSource} />
         )}
 
         {status === 'waking' && (
