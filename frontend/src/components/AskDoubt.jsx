@@ -1,13 +1,16 @@
 import { useState } from 'react';
 import { api } from '../api/client';
+import AgentSteps from './AgentSteps';
 import AiLimitNotice, { isAiLimitError } from './AiLimitNotice';
 
 const MAX_LEN = 300;
 
 /**
- * "Ask a doubt" box. Answers come only from paragraphs of the selected speech;
- * every sentence shows the paragraph it came from. Off-topic or uncovered
- * questions get a clear "not in this speech" reply instead of an answer.
+ * "Ask a doubt" box, answered by the BudgetPrep agent. The agent may search the
+ * selected speech several times (and open paragraphs) before answering, but only
+ * inside that one speech; every sentence shows the paragraph it came from.
+ * Off-topic or uncovered questions get a clear "not in this speech" reply.
+ * The last two answered doubts are sent along so follow-up questions work.
  */
 export default function AskDoubt({ budgetYear, speechType, topic, onOpenSource }) {
   const [question, setQuestion] = useState('');
@@ -21,8 +24,20 @@ export default function AskDoubt({ budgetYear, speechType, topic, onOpenSource }
     setAsking(true);
     let entry;
     try {
-      const res = await api.askDoubt(budgetYear, speechType, topic, q);
-      entry = { question: q, status: res.status, message: res.message, answer: res.answer || [] };
+      // history is newest first; send the last two answered turns, oldest first
+      const prior = history
+        .filter((h) => h.status === 'ok' || h.status === 'not_in_speech')
+        .slice(0, 2)
+        .reverse()
+        .map((h) => ({ question: h.question, answer: h.answer.map((a) => a.text).join(' ') }));
+      const res = await api.askDoubt(budgetYear, speechType, topic, q, prior);
+      entry = {
+        question: q,
+        status: res.status,
+        message: res.message,
+        answer: res.answer || [],
+        steps: res.agent_steps || [],
+      };
     } catch (err) {
       entry = {
         question: q,
@@ -47,8 +62,8 @@ export default function AskDoubt({ budgetYear, speechType, topic, onOpenSource }
           Ask a doubt
         </h2>
         <p className="font-body text-body-md text-light-on-surface-variant">
-          Answers use only the {budgetYear} {speechType} Budget speech. Each sentence links to the paragraph it comes
-          from.
+          An AI agent searches only the {budgetYear} {speechType} Budget speech, as many times as it needs, then
+          answers. Each sentence links to the paragraph it comes from. You can ask follow-up questions.
         </p>
       </header>
 
@@ -80,7 +95,7 @@ export default function AskDoubt({ budgetYear, speechType, topic, onOpenSource }
             <span className="material-symbols-outlined text-title-md" aria-hidden="true">
               help
             </span>
-            {asking ? 'Checking the speech…' : 'Ask'}
+            {asking ? 'Agent is searching the speech…' : 'Ask'}
           </button>
         </div>
       </form>
@@ -108,18 +123,22 @@ export default function AskDoubt({ budgetYear, speechType, topic, onOpenSource }
                 <span className="inline-flex self-start items-center gap-1 px-2.5 py-1 rounded-full bg-sage-tint text-on-sage-tint border border-soft-sage font-label text-label-sm">
                   Source-verified
                 </span>
+                <AgentSteps steps={item.steps} />
               </>
             ) : item.status === 'limit' ? (
               <AiLimitNotice code={item.code} message={item.message} compact />
             ) : (
-              <p
-                role="alert"
-                className={`font-body text-body-md ${
-                  item.status === 'not_in_speech' ? 'text-on-sage-tint' : 'text-light-on-secondary-container'
-                }`}
-              >
-                {item.message}
-              </p>
+              <>
+                <p
+                  role="alert"
+                  className={`font-body text-body-md ${
+                    item.status === 'not_in_speech' ? 'text-on-sage-tint' : 'text-light-on-secondary-container'
+                  }`}
+                >
+                  {item.message}
+                </p>
+                <AgentSteps steps={item.steps} />
+              </>
             )}
           </li>
         ))}

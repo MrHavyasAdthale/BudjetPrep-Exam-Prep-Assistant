@@ -120,8 +120,17 @@ def test_study_raises_specific_error_and_handler_returns_429(monkeypatch):
     assert json.loads(resp.body)["detail"] == {"code": "rate_limited", "message": "Wait about 9 seconds.", "retry_after_seconds": 9}
 
 
+def _agent_groq(*script):
+    from test_agent import FakeGroq
+
+    return FakeGroq(list(script))
+
+
 def test_gemini_quota_during_retrieval_becomes_ai_error(monkeypatch):
-    _clients(monkeypatch)
+    from test_agent import _call, _resp
+
+    groq = _agent_groq(_resp([_call("search_speech", {"speech_id": "2025-26_full", "query": "KCC limit"})]))
+    monkeypatch.setattr(api_main, "_get_clients", lambda: (object(), object(), groq))
 
     def _boom(**kwargs):
         raise RuntimeError(GEMINI_DAY)
@@ -136,18 +145,16 @@ def test_gemini_quota_during_retrieval_becomes_ai_error(monkeypatch):
 
 
 def test_ask_reports_budget_exhausted(monkeypatch):
-    _clients(monkeypatch)
-    monkeypatch.setattr(api_main, "retrieve_for_topic", _ok_retrieval)
-    err = budget_exhausted_error()
-    monkeypatch.setattr(
-        api_main, "generate_answer", lambda **k: AnswerResult(status="temporarily_unavailable", message=err.message, error=err)
-    )
+    groq = _agent_groq()
+    monkeypatch.setattr(api_main, "_get_clients", lambda: (object(), object(), groq))
+    monkeypatch.setattr(api_main, "DAILY_BUDGET", DailyTokenBudget(limit=0))
     with pytest.raises(AIServiceError) as exc:
         api_main.ask_doubt(
             api_main.AskRequest(budget_year="2025-26", speech_type="Full", topic="Agriculture", question="What is the KCC limit?"),
             user=TEST_USER,
         )
     assert exc.value.code == "budget_exhausted"
+    assert groq.requests == []  # no AI call once the daily budget is spent
 
 
 def _exam(n):
