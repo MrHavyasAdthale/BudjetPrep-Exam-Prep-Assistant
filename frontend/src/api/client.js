@@ -42,10 +42,16 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ budget_year, speech_type, topic }),
     }),
-  askDoubt: (budget_year, speech_type, topic, question) =>
+  // history: up to 2 earlier { question, answer } turns so follow-up doubts make sense
+  askDoubt: (budget_year, speech_type, topic, question, history = []) =>
     request('/ask', {
       method: 'POST',
-      body: JSON.stringify({ budget_year, speech_type, topic, question }),
+      body: JSON.stringify({ budget_year, speech_type, topic, question, history }),
+    }),
+  askTimeline: (topic, question, history = []) =>
+    request('/timeline/ask', {
+      method: 'POST',
+      body: JSON.stringify({ topic, question, history }),
     }),
   getSource: (year, speech, para) =>
     request(

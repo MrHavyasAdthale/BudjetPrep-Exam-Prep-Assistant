@@ -25,20 +25,21 @@ from groq import Groq
 from pydantic import BaseModel, Field
 from supabase import Client, create_client
 
+from agent import AgentResult, parse_speech_id, run_agent, speech_id_of
 from ai_errors import QUOTA_CODES, AIServiceError, classify_exception
-from generation import DailyTokenBudget, GenerationConfig, generate_answer, generate_study_set
+from generation import DailyTokenBudget, GenerationConfig, generate_study_set
 from guardrails import (
+    ALLOWED_TOPICS_LOWER,
     AVAILABLE_YEARS,
     INTERIM_YEARS,
     PENDING_YEARS,
     normalize_for_match,
-    validate_answer_sentences,
     validate_mcqs,
     validate_selection,
     validate_study_set,
 )
 from retrieval import DEFAULT_MIN_SIMILARITY, deduplicate_chunks, embed_query_cached, retrieve_for_topic
-from timeline import build_topic_timeline
+from timeline import TIMELINE_SPEECHES, build_topic_timeline
 from progress import build_dashboard
 from topics import TOPIC_CATALOG
 from user_store import SupabaseUserStore, UserStore
@@ -200,11 +201,25 @@ class StudyRequest(BaseModel):
     topic: str
 
 
+class HistoryTurn(BaseModel):
+    """A previous question and its (already shown) answer, so follow-up doubts make sense."""
+
+    question: str = Field(default="", max_length=300)
+    answer: str = Field(default="", max_length=1500)
+
+
 class AskRequest(BaseModel):
     budget_year: str
     speech_type: Literal["Interim", "Full"] = "Full"
     topic: str
     question: str = Field(min_length=5, max_length=300)
+    history: list[HistoryTurn] = Field(default_factory=list, max_length=4)
+
+
+class TimelineAskRequest(BaseModel):
+    topic: str
+    question: str = Field(min_length=5, max_length=300)
+    history: list[HistoryTurn] = Field(default_factory=list, max_length=4)
 
 
 class ExamSetupRequest(BaseModel):
@@ -471,6 +486,66 @@ def ask_doubt(req: AskRequest, user: AuthUser = Depends(current_user)) -> dict:
     return res
 
 
+ASK_AGENT_MAX_STEPS = 4
+TIMELINE_AGENT_MAX_STEPS = 8
+
+
+def _agent_search_fn(topic: str):
+    """search_speech tool: speech-filtered semantic search, same threshold as the rest of the app."""
+
+    def _search(speech_id: str, query: str) -> list[dict]:
+        year, stype = parse_speech_id(speech_id)
+        supabase, gemini_client, _ = _get_clients()
+        ret = _retrieve(
+            supabase=supabase,
+            gemini_client=gemini_client,
+            budget_year=year,
+            speech_type=stype,
+            topic=topic,
+            top_k=ASK_TOP_K,
+            min_evidence_chunks=1,
+            query_cache=QUERY_EMBED_CACHE,
+            query_text=query,
+        )
+        return ret.chunks if ret.status == "ok" else []
+
+    return _search
+
+
+def _agent_read_fn(speech_id: str, para_no: str) -> Optional[dict]:
+    """read_paragraph tool: verbatim paragraph from the processed corpus."""
+    return _lookup_paragraph(speech_id, para_no)
+
+
+def _agent_steps(res: AgentResult) -> list[dict]:
+    return [
+        {
+            "tool": s.tool,
+            "speech_id": s.speech_id,
+            "query": s.query,
+            "para_no": s.para_no,
+            "found": s.found,
+            "note": s.note,
+        }
+        for s in res.steps
+    ]
+
+
+def _cited_item(res: AgentResult, sentence) -> dict:
+    ch = res.evidence[(sentence.speech_id, sentence.para_no)]
+    year, stype = parse_speech_id(sentence.speech_id)
+    return {
+        "text": sentence.text,
+        "speech_id": sentence.speech_id,
+        "year": year.replace("-", "–"),
+        "speech_type": stype,
+        "para_no": sentence.para_no,
+        "page": ch.get("page"),
+        "quote": ch.get("text", ""),
+        "officialUrl": ch.get("official_url", "https://www.indiabudget.gov.in"),
+    }
+
+
 def _ask_doubt(req: AskRequest) -> dict:
     norm_year = _normalize_year(req.budget_year)
     sel = validate_selection(norm_year, req.speech_type, req.topic)
@@ -486,81 +561,86 @@ def _ask_doubt(req: AskRequest) -> dict:
         "speech_type": sel.speech_type,
         "question": question,
         "answer": [],
+        "agent_steps": [],
     }
     not_found = (
         f"The {sel.budget_year} {sel.speech_type} Budget speech does not answer this question, "
         "so BudgetPrep cannot answer it. Ask about something announced in this speech."
     )
 
-    supabase, gemini_client, groq_client = _get_clients()
-    ret = _retrieve(
-        supabase=supabase,
-        gemini_client=gemini_client,
-        budget_year=sel.budget_year,
-        speech_type=sel.speech_type,
-        topic=sel.topic,
-        top_k=ASK_TOP_K,
-        min_evidence_chunks=1,
-        query_cache=QUERY_EMBED_CACHE,
-        query_text=question,
-    )
-    if ret.status == "speech_unavailable":
-        return {**base, "status": "speech_unavailable", "message": ret.message}
-    if ret.status != "ok":
-        # Nothing in this speech is close to the question: off-topic or not covered.
-        return {**base, "status": "not_in_speech", "message": not_found}
-
-    gen = generate_answer(
+    _, _, groq_client = _get_clients()
+    # The doubt agent may only search the ONE speech the student selected.
+    res = run_agent(
         groq_client=groq_client,
-        budget_year=sel.budget_year,
-        speech_type=sel.speech_type,
         question=question,
-        chunks=ret.chunks,
+        allowed_speech_ids=[speech_id_of(sel.budget_year, sel.speech_type)],
+        search=_agent_search_fn(sel.topic),
+        read=_agent_read_fn,
+        mode="doubt",
+        topic=sel.topic,
+        history=[h.model_dump() for h in req.history],
         config=GEN_CONFIG,
         budget=DAILY_BUDGET,
+        max_steps=ASK_AGENT_MAX_STEPS,
     )
-    if gen.status == "not_answerable":
+    if res.status == "temporarily_unavailable":
+        raise res.error or AIServiceError("service_error", res.message, 60)
+    base["agent_steps"] = _agent_steps(res)
+    if res.status == "not_answerable":
         return {**base, "status": "not_in_speech", "message": not_found}
-    _raise_generation_error(gen)
-    if gen.status != "ok" or gen.data is None:
-        return {**base, "status": gen.status, "message": gen.message}
-
-    kept, _rejected = validate_answer_sentences(
-        gen.data.sentences, ret.chunks, sel.budget_year, sel.speech_type
-    )
-    if not kept:
-        return {
-            **base,
-            "status": "not_in_speech",
-            "message": "An answer could not be verified against the speech paragraphs, so none is shown.",
-        }
-
-    chunk_meta = {str(c["para_no"]): c for c in ret.chunks}
+    if res.status == "unverified":
+        return {**base, "status": "not_in_speech", "message": res.message}
+    if res.status != "ok":
+        return {**base, "status": res.status, "message": res.message}
     return {
         **base,
         "status": "ok",
-        "message": "Every sentence is checked against its cited paragraph.",
-        "answer": [
-            {
-                "text": a.text,
-                "para_no": a.para_no,
-                "page": chunk_meta[a.para_no]["page"],
-                "officialUrl": chunk_meta[a.para_no].get("official_url", "https://www.indiabudget.gov.in"),
-            }
-            for a in kept
-        ],
+        "message": res.message,
+        "answer": [_cited_item(res, s) for s in res.sentences],
     }
 
 
-@app.get("/source")
-def get_source(
-    year: str = Query(default="2025-26"),
-    speech: str = Query(default="Full"),
-    para: str = Query(default="22"),
-) -> dict:
-    norm_year = _normalize_year(year)
-    speech_id = f"{norm_year}_{speech.lower()}"
+@app.post("/timeline/ask")
+def ask_timeline(req: TimelineAskRequest, user: AuthUser = Depends(current_user)) -> dict:
+    """Timeline agent: answers a cross-year question about one topic, citing each year's paragraph."""
+    canonical = ALLOWED_TOPICS_LOWER.get(" ".join((req.topic or "").split()).lower())
+    if canonical is None:
+        raise HTTPException(status_code=422, detail=f"Off-topic or unsupported topic '{req.topic}'.")
+    question = " ".join(req.question.split())
+    if len(question) < 5:
+        raise HTTPException(status_code=422, detail="Please type a longer question.")
 
+    base = {"topic": canonical, "question": question, "answer": [], "agent_steps": []}
+    _, _, groq_client = _get_clients()
+    res = run_agent(
+        groq_client=groq_client,
+        question=question,
+        allowed_speech_ids=[speech_id_of(y, t) for y, t in TIMELINE_SPEECHES],
+        search=_agent_search_fn(canonical),
+        read=_agent_read_fn,
+        mode="timeline",
+        topic=canonical,
+        history=[h.model_dump() for h in req.history],
+        config=GEN_CONFIG,
+        budget=DAILY_BUDGET,
+        max_steps=TIMELINE_AGENT_MAX_STEPS,
+    )
+    if res.status == "temporarily_unavailable":
+        raise res.error or AIServiceError("service_error", res.message, 60)
+    base["agent_steps"] = _agent_steps(res)
+    if res.status == "not_answerable":
+        return {
+            **base,
+            "status": "not_in_speech",
+            "message": "The Budget speeches searched do not answer this question, so BudgetPrep cannot answer it.",
+        }
+    if res.status != "ok":
+        return {**base, "status": "not_in_speech" if res.status == "unverified" else res.status, "message": res.message}
+    return {**base, "status": "ok", "message": res.message, "answer": [_cited_item(res, s) for s in res.sentences]}
+
+
+def _lookup_paragraph(speech_id: str, para: str) -> Optional[dict]:
+    """Find one paragraph by speech id and printed number: local JSONL first, then Supabase."""
     local_chunks = Path(__file__).resolve().parent.parent / "data/processed/all_chunks.jsonl"
     if local_chunks.exists():
         with local_chunks.open("r", encoding="utf-8") as f:
@@ -569,18 +649,10 @@ def get_source(
                     continue
                 row = json.loads(line)
                 if row["speech_id"] == speech_id and str(row["para_no"]) == str(para):
-                    return {
-                        "speechBadge": f"{row['budget_year']} · {row['speech_type']} · {row['part']} · {row['heading']}",
-                        "paraNo": str(row["para_no"]),
-                        "page": str(row["page"]),
-                        "pageEnd": str(row["page_end"]),
-                        "verbatimText": row["text"],
-                        "officialUrl": row["official_url"],
-                    }
+                    return row
 
     # On Render the processed JSONL is not deployed (it is git-ignored), so read the
     # same paragraph from the Supabase chunks table instead.
-    row = None
     try:
         supabase, _, _ = _get_clients()
         resp = (
@@ -591,9 +663,20 @@ def get_source(
             .limit(1)
             .execute()
         )
-        row = (resp.data or [None])[0]
+        return (resp.data or [None])[0]
     except Exception:
-        row = None
+        return None
+
+
+@app.get("/source")
+def get_source(
+    year: str = Query(default="2025-26"),
+    speech: str = Query(default="Full"),
+    para: str = Query(default="22"),
+) -> dict:
+    norm_year = _normalize_year(year)
+    speech_id = f"{norm_year}_{speech.lower()}"
+    row = _lookup_paragraph(speech_id, para)
     if row:
         return {
             "speechBadge": f"{row['budget_year']} · {row['speech_type']} · {row['part']} · {row['heading']}",

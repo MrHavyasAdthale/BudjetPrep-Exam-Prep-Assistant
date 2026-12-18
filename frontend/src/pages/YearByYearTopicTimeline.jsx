@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { api } from '../api/client';
 import AiLimitNotice from '../components/AiLimitNotice';
 import Navbar from '../components/Navbar';
+import TimelineAgent from '../components/TimelineAgent';
 
 export default function YearByYearTopicTimeline() {
   const [searchParams] = useSearchParams();
@@ -66,6 +67,10 @@ export default function YearByYearTopicTimeline() {
     setModalSource(item);
     dialogRef.current?.showModal();
   };
+
+  // Answer items from the timeline agent -> the shape the source modal expects
+  const openAgentSource = (a) =>
+    openSourceModal({ year: a.year, speechLabel: a.speech_type, paraNo: a.para_no, page: a.page, quote: a.quote });
 
   return (
     <div className="bg-warm-parchment text-charcoal font-body min-h-screen relative overflow-x-hidden">
@@ -298,6 +303,8 @@ export default function YearByYearTopicTimeline() {
                 </p>
               )}
             </section>
+
+            <TimelineAgent topic={topic} onOpenSource={openAgentSource} />
           </div>
         )}
 
@@ -364,6 +371,7 @@ export default function YearByYearTopicTimeline() {
                 </Link>
               </div>
             </article>
+            <TimelineAgent topic={topic} onOpenSource={openAgentSource} />
           </section>
         )}
       </main>

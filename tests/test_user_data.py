@@ -124,15 +124,17 @@ def test_study_and_doubt_are_recorded(monkeypatch, memory_user_store):
 
     chunk = {"para_no": "22", "page": 9, "budget_year": "2025-26", "speech_type": "Full",
              "official_url": "u", "text": "The KCC loan limit will be enhanced to 5 lakh."}
-    monkeypatch.setattr(api_main, "_get_clients", lambda: (object(), object(), object()))
+    from test_agent import FakeGroq, _call, _resp
+
+    groq = FakeGroq([
+        _resp([_call("search_speech", {"speech_id": "2025-26_full", "query": "KCC limit"})]),
+        _resp([_call("submit_answer", {"answerable": True, "sentences": [
+            {"text": "The KCC limit goes to 5 lakh.", "speech_id": "2025-26_full", "para_no": "22"}]})]),
+    ])
+    monkeypatch.setattr(api_main, "_get_clients", lambda: (object(), object(), groq))
     monkeypatch.setattr(
         api_main, "retrieve_for_topic",
         lambda **k: RetrievalResult(status="ok", message="", budget_year="2025-26", speech_type="Full", topic=k["topic"], chunks=[chunk]),
-    )
-    monkeypatch.setattr(
-        api_main, "generate_answer",
-        lambda **k: AnswerResult(status="ok", message="", data=GeneratedAnswer(
-            answerable=True, sentences=[AnswerSentence(text="The KCC limit goes to 5 lakh.", para_no="22")])),
     )
     api_main.ask_doubt(
         api_main.AskRequest(budget_year="2025-26", speech_type="Full", topic="Agriculture", question="What is the KCC limit?"),
