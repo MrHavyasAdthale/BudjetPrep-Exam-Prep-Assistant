@@ -86,6 +86,16 @@ export default function StudySummaryView({ onViewSource }) {
               {topic}
             </h1>
           </div>
+          <div className="flex flex-wrap gap-3 self-start md:self-auto">
+          <a
+            href="#ask-doubt"
+            className="btn-3d inline-flex items-center justify-center gap-2 px-5 py-3 rounded-md bg-dark-surface-container text-warm-parchment border border-muted-copper/60 hover:border-muted-copper transition-colors duration-state-change"
+          >
+            <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
+              smart_toy
+            </span>
+            <span className="font-label text-label-lg">Ask the AI agent</span>
+          </a>
           <Link
             to={quizLink}
             className="btn-3d inline-flex items-center justify-center gap-2 px-5 py-3 rounded-md bg-muted-copper text-on-copper hover:bg-dark-secondary self-start md:self-auto transition-colors duration-state-change"
@@ -95,6 +105,7 @@ export default function StudySummaryView({ onViewSource }) {
             </span>
             <span className="font-label text-label-lg">Start Topic Quiz</span>
           </Link>
+          </div>
         </div>
       </section>
 
