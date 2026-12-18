@@ -54,12 +54,13 @@ export default function AskDoubt({ budgetYear, speechType, topic, onOpenSource }
 
   return (
     <section
+      id="ask-doubt"
       aria-labelledby="ask-doubt-heading"
       className="surface-3d-light rounded-xl bg-pure-white border border-warm-stone p-6 md:p-8 shadow-md flex flex-col gap-gutter-md"
     >
       <header>
         <h2 id="ask-doubt-heading" className="font-headline text-headline-md text-charcoal">
-          Ask a doubt
+          Ask a doubt · AI agent
         </h2>
         <p className="font-body text-body-md text-light-on-surface-variant">
           An AI agent searches only the {budgetYear} {speechType} Budget speech, as many times as it needs, then

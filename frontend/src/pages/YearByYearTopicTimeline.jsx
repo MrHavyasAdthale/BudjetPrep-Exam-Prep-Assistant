@@ -128,6 +128,8 @@ export default function YearByYearTopicTimeline() {
       </section>
 
       <main className="max-w-7xl mx-auto px-gutter-md md:px-gutter-lg py-gutter-xl flex flex-col gap-gutter-xl">
+        {/* The agent works on its own searches, so it is usable while the timeline loads or if it fails */}
+        <TimelineAgent topic={topic} onOpenSource={openAgentSource} />
         {viewState === 'live' && (
           <div className="flex flex-col gap-gutter-xl">
             <section className="flex flex-col gap-gutter-md">
@@ -304,7 +306,6 @@ export default function YearByYearTopicTimeline() {
               )}
             </section>
 
-            <TimelineAgent topic={topic} onOpenSource={openAgentSource} />
           </div>
         )}
 
@@ -371,7 +372,6 @@ export default function YearByYearTopicTimeline() {
                 </Link>
               </div>
             </article>
-            <TimelineAgent topic={topic} onOpenSource={openAgentSource} />
           </section>
         )}
       </main>
