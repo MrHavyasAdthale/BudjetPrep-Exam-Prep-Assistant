@@ -317,3 +317,26 @@ def test_timeline_agent_refuses_unknown_topic():
     with pytest.raises(HTTPException) as exc:
         api_main.ask_timeline(req, user=TEST_USER)
     assert exc.value.status_code == 422
+
+
+def test_http_routes_return_answer_and_429_on_ai_limit(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    api_main.app.dependency_overrides[api_main.current_user] = lambda: TEST_USER
+    try:
+        client = TestClient(api_main.app)
+        groq = FakeGroq(
+            [
+                _resp([_call("search_speech", {"speech_id": "2023-24_full", "query": "credit target"})]),
+                _resp([_call("submit_answer", {"answerable": True, "sentences": [
+                    {"text": "The credit target is ₹20 lakh crore.", "speech_id": "2023-24_full", "para_no": "14"}]})]),
+                Exception("Error code: 429 - rate limit reached, please try again in 20s"),
+            ]
+        )
+        _patch_clients(monkeypatch, groq, [KCC_2023])
+        ok = client.post("/timeline/ask", json={"topic": "Agriculture", "question": "What was the credit target?"})
+        assert ok.status_code == 200 and ok.json()["answer"][0]["para_no"] == "14"
+        limited = client.post("/timeline/ask", json={"topic": "Agriculture", "question": "What was the credit target?"})
+        assert limited.status_code == 429 and limited.json()["detail"]["code"] == "rate_limited"
+    finally:
+        api_main.app.dependency_overrides.clear()
